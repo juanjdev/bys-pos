@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { decodeText } from './escpos.ts';
+import { closedPort, startFakePrinter } from './fake-printer.test-helper.ts';
+import { runPrintJob, type PrintJobDeps } from './jobs.ts';
+import type { SendResult } from './tcp-printer.ts';
+
+const payload = {
+  kind: 'kitchen_round',
+  orderNumber: '7',
+  orderType: 'takeaway',
+  tableNumber: null,
+  roundNo: 1,
+  createdAt: '2026-12-21T18:30:00.000Z',
+  lines: [{ quantity: 1, productName: 'Salchipapa', modifiers: [] }],
+};
+const job = { id: 'job-1', printer: 'kitchen' as const, payload, reprint: false };
+const address = { host: '127.0.0.1', port: 9100 };
+const refused: SendResult = { ok: false, written: false, bytesWritten: 0, error: 'ECONNREFUSED' };
+const dropped: SendResult = { ok: false, written: true, bytesWritten: 120, error: 'ECONNRESET' };
+const printed: SendResult = { ok: true, bytesWritten: 120 };
+
+function deps(results: SendResult[], overrides: Partial<PrintJobDeps> = {}) {
+  const send = vi.fn(async () => results.shift() ?? printed);
+  const sleep = vi.fn(async () => {});
+  const all: PrintJobDeps = {
+    send,
+    sleep,
+    printers: { kitchen: address, cashier: address },
+    ticket: { codePage: 'cp858', columns: 48, businessName: 'BUENAS Y SANTAS' },
+    retryDelaysMs: [1000, 3000],
+    ...overrides,
+  };
+  return { all, send, sleep };
+}
+
+let printer: Awaited<ReturnType<typeof startFakePrinter>> | undefined;
+
+afterEach(async () => {
+  await printer?.close();
+  printer = undefined;
+});
+
+describe('runPrintJob', () => {
+  it('prints on the first try', async () => {
+    const { all, send } = deps([printed]);
+
+    expect(await runPrintJob(job, all)).toEqual({ outcome: 'printed', attempts: 1 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries automatically while nothing reached the printer', async () => {
+    const { all, send, sleep } = deps([refused, refused, printed]);
+
+    expect(await runPrintJob(job, all)).toEqual({ outcome: 'printed', attempts: 3 });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls).toEqual([[1000], [3000]]);
+  });
+
+  it('gives up as failed when the printer never accepts the job', async () => {
+    const { all, send } = deps([refused, refused, refused, refused]);
+
+    expect(await runPrintJob(job, all)).toEqual({ outcome: 'failed', attempts: 3, error: 'ECONNREFUSED' });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('never retries once bytes were written: the job is unknown', async () => {
+    const { all, send } = deps([dropped, printed]);
+
+    expect(await runPrintJob(job, all)).toEqual({ outcome: 'unknown', attempts: 1, error: 'ECONNRESET' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails without sending when the payload is invalid', async () => {
+    const { all, send } = deps([printed]);
+
+    const result = await runPrintJob({ ...job, payload: { kind: 'kitchen_round' } }, all);
+
+    expect(result).toMatchObject({ outcome: 'failed', attempts: 0, error: 'invalid_payload' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('sends reprints with the REIMPRESIÓN header to the right printer', async () => {
+    const cashier = { host: '10.0.0.20', port: 9100 };
+    const { all, send } = deps([printed], { printers: { kitchen: address, cashier } });
+
+    await runPrintJob({ ...job, printer: 'cashier', reprint: true }, all);
+
+    const [target, bytes] = send.mock.calls[0] as unknown as [typeof cashier, Uint8Array];
+    expect(target).toEqual(cashier);
+    expect(decodeText(bytes, 'cp858')).toContain('REIMPRESIÓN');
+  });
+
+  describe('against a fake printer', () => {
+    it('prints the ticket bytes', async () => {
+      printer = await startFakePrinter();
+      const { all } = deps([], { printers: { kitchen: printer.address, cashier: printer.address } });
+      const { send: _ignored, ...real } = all;
+
+      const result = await runPrintJob(job, real);
+
+      expect(result.outcome).toBe('printed');
+      expect(decodeText(printer.bytes(), 'cp858')).toContain('1 x Salchipapa');
+    });
+
+    it('marks the job unknown, without retrying or crashing, when the printer dies after the write', async () => {
+      printer = await startFakePrinter('drop-after-data');
+      const { all, sleep } = deps([], { printers: { kitchen: printer.address, cashier: printer.address } });
+      const { send: _ignored, ...real } = all;
+
+      const result = await runPrintJob(job, real);
+
+      expect(result).toMatchObject({ outcome: 'unknown', attempts: 1 });
+      expect(printer.connections()).toBe(1);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+
+    it('retries and then fails when the printer is off', async () => {
+      const off = await closedPort();
+      const { all, sleep } = deps([], { printers: { kitchen: off, cashier: off } });
+      const { send: _ignored, ...real } = all;
+
+      expect(await runPrintJob(job, real)).toMatchObject({ outcome: 'failed', attempts: 3, error: 'ECONNREFUSED' });
+      expect(sleep).toHaveBeenCalledTimes(2);
+    });
+  });
+});
