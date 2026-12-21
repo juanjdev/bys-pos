@@ -1,0 +1,322 @@
+-- PIN sessions at the SAT
+
+create function public.verify_pin(p_cashier_id uuid, p_pin text) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_member public.members;
+  v_cashier public.cashiers;
+  v_last_success timestamptz;
+  v_failures integer;
+  v_session_id uuid;
+begin
+  select * into v_member from public.members where user_id = (select auth.uid()) and role = 'station';
+  if not found then
+    raise exception 'not_allowed';
+  end if;
+
+  select * into v_cashier
+    from public.cashiers
+   where id = p_cashier_id and location_id = v_member.location_id and active
+     for update;
+  if not found then
+    raise exception 'cashier_not_found';
+  end if;
+
+  select max(created_at) into v_last_success from public.pin_attempts where cashier_id = p_cashier_id and success;
+  select count(*) into v_failures
+    from public.pin_attempts
+   where cashier_id = p_cashier_id
+     and not success
+     and created_at > greatest(now() - interval '5 minutes', coalesce(v_last_success, '-infinity'));
+  if v_failures >= 5 then
+    raise exception 'pin_locked';
+  end if;
+
+  if v_cashier.pin_hash is distinct from extensions.crypt(coalesce(p_pin, ''), v_cashier.pin_hash) then
+    insert into public.pin_attempts (cashier_id, device_user_id, success) values (p_cashier_id, v_member.user_id, false);
+    return null;
+  end if;
+
+  insert into public.pin_attempts (cashier_id, device_user_id, success) values (p_cashier_id, v_member.user_id, true);
+  insert into public.cashier_sessions (location_id, device_user_id, cashier_id, expires_at)
+  values (v_member.location_id, v_member.user_id, p_cashier_id, now() + interval '12 hours')
+  returning id into v_session_id;
+  return v_session_id;
+end;
+$$;
+
+create function public.end_cashier_session(p_cashier_session_id uuid) returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.cashier_sessions
+     set ended_at = now()
+   where id = p_cashier_session_id
+     and device_user_id = (select auth.uid())
+     and ended_at is null;
+$$;
+
+-- Cashier management (admin from home). PINs are four digits, stored only as bcrypt hashes.
+create function public.upsert_cashier(p_id uuid, p_name text, p_role text, p_pin text default null, p_active boolean default true)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(null, true);
+begin
+  if v_actor.cashier_id is not null or not v_actor.is_admin then
+    raise exception 'admin_required';
+  end if;
+  if p_pin is not null and p_pin !~ '^[0-9]{4}$' then
+    raise exception 'invalid_pin_format';
+  end if;
+
+  if exists (select 1 from public.cashiers where id = p_id and location_id = v_actor.location_id) then
+    update public.cashiers
+       set name = p_name,
+           role = p_role,
+           active = p_active,
+           pin_hash = coalesce(extensions.crypt(p_pin, extensions.gen_salt('bf')), pin_hash)
+     where id = p_id;
+  else
+    if p_pin is null then
+      raise exception 'invalid_pin_format';
+    end if;
+    insert into public.cashiers (id, location_id, name, role, pin_hash, active)
+    values (p_id, v_actor.location_id, p_name, p_role, extensions.crypt(p_pin, extensions.gen_salt('bf')), p_active);
+  end if;
+  return p_id;
+end;
+$$;
+
+-- Cash sessions
+
+create function public.open_cash_session(p_id uuid, p_cashier_session_id uuid, p_opening_amount integer) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(p_cashier_session_id);
+begin
+  perform app.lock_cash(v_actor.location_id);
+
+  if exists (select 1 from public.cash_sessions where id = p_id and location_id = v_actor.location_id) then
+    return p_id;
+  end if;
+  if app.open_cash_session_id(v_actor.location_id) is not null then
+    raise exception 'cash_session_already_open';
+  end if;
+
+  insert into public.cash_sessions (id, location_id, opening_amount, created_by_user, cashier_id)
+  values (p_id, v_actor.location_id, p_opening_amount, v_actor.user_id, v_actor.cashier_id);
+  return p_id;
+end;
+$$;
+
+create function public.record_cash_movement(
+  p_id uuid,
+  p_cashier_session_id uuid,
+  p_direction text,
+  p_amount integer,
+  p_reason text,
+  p_note text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(p_cashier_session_id);
+  v_cash_session_id uuid;
+begin
+  perform app.lock_cash(v_actor.location_id);
+
+  if exists (select 1 from public.cash_movements where id = p_id and location_id = v_actor.location_id) then
+    return p_id;
+  end if;
+
+  v_cash_session_id := app.open_cash_session_id(v_actor.location_id);
+  if v_cash_session_id is null then
+    raise exception 'no_open_cash_session';
+  end if;
+
+  insert into public.cash_movements (id, location_id, cash_session_id, direction, amount, reason, note, created_by_user, cashier_id)
+  values (p_id, v_actor.location_id, v_cash_session_id, p_direction, p_amount, p_reason, nullif(trim(p_note), ''),
+          v_actor.user_id, v_actor.cashier_id);
+  return p_id;
+end;
+$$;
+
+create function app.actor_label(p_cashier_id uuid, p_user_id uuid) returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(
+    (select name from public.cashiers where id = p_cashier_id),
+    (select display_name from public.members where user_id = p_user_id),
+    'desconocido');
+$$;
+
+-- Mirrors computeCashClose and summarizeVoids in packages/core; the tests compare both.
+create function app.cash_close_summary(p_cash_session_id uuid, p_counted_amount integer) returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_session public.cash_sessions;
+  v_sales jsonb;
+  v_refunds jsonb;
+  v_net jsonb;
+  v_cash_in integer;
+  v_cash_out integer;
+  v_expected integer;
+  v_voids jsonb;
+  v_open_tabs integer;
+begin
+  select * into v_session from public.cash_sessions where id = p_cash_session_id;
+
+  select jsonb_object_agg(m.method, coalesce(s.amount, 0)), jsonb_object_agg(m.method, coalesce(r.amount, 0)),
+         jsonb_object_agg(m.method, coalesce(s.amount, 0) - coalesce(r.amount, 0))
+    into v_sales, v_refunds, v_net
+    from unnest(array['cash', 'card', 'nequi', 'daviplata']) as m (method)
+    left join (select method, sum(amount)::integer as amount from public.payments
+                where cash_session_id = p_cash_session_id group by method) s on s.method = m.method
+    left join (select method, sum(amount)::integer as amount from public.payment_voids
+                where cash_session_id = p_cash_session_id group by method) r on r.method = m.method;
+
+  select coalesce(sum(amount) filter (where direction = 'in'), 0)::integer,
+         coalesce(sum(amount) filter (where direction = 'out'), 0)::integer
+    into v_cash_in, v_cash_out
+    from public.cash_movements
+   where cash_session_id = p_cash_session_id;
+
+  v_expected := v_session.opening_amount + (v_net ->> 'cash')::integer + v_cash_in - v_cash_out;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'orderNumber', app.order_number(o),
+           'user', app.actor_label(e.cashier_id, e.created_by_user),
+           'reason', e.reason,
+           'refunds', coalesce((select jsonb_agg(jsonb_build_object('method', pv.method, 'amount', pv.amount)
+                                                 order by pv.created_at, pv.id)
+                                  from public.payment_voids pv where pv.order_event_id = e.id), '[]'::jsonb))
+         order by e.created_at, e.id), '[]'::jsonb)
+    into v_voids
+    from public.order_events e
+    join public.orders o on o.id = e.order_id
+   where e.kind = 'voided' and e.cash_session_id = p_cash_session_id;
+
+  select count(*) into v_open_tabs
+    from public.orders o
+   where o.location_id = v_session.location_id
+     and o.type = 'dine_in'
+     and app.order_state(o.id) = 'open';
+
+  return jsonb_build_object(
+    'openingAmount', v_session.opening_amount,
+    'salesByMethod', v_sales,
+    'refundsByMethod', v_refunds,
+    'netByMethod', v_net,
+    'totalSales', (select sum(value::integer) from jsonb_each_text(v_sales)),
+    'totalRefunds', (select sum(value::integer) from jsonb_each_text(v_refunds)),
+    'cashIn', v_cash_in,
+    'cashOut', v_cash_out,
+    'expectedCash', v_expected,
+    'countedAmount', p_counted_amount,
+    'difference', p_counted_amount - v_expected,
+    'voids', v_voids,
+    'openTabs', v_open_tabs);
+end;
+$$;
+
+create function public.close_cash_session(p_id uuid, p_cashier_session_id uuid, p_counted_amount integer) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(p_cashier_session_id);
+  v_cash_session_id uuid;
+  v_summary jsonb;
+begin
+  perform app.lock_cash(v_actor.location_id);
+
+  select summary into v_summary from public.cash_closes where id = p_id and location_id = v_actor.location_id;
+  if found then
+    return v_summary;
+  end if;
+
+  v_cash_session_id := app.open_cash_session_id(v_actor.location_id);
+  if v_cash_session_id is null then
+    raise exception 'no_open_cash_session';
+  end if;
+  if p_counted_amount is null or p_counted_amount < 0 then
+    raise exception 'invalid_amount';
+  end if;
+
+  v_summary := app.cash_close_summary(v_cash_session_id, p_counted_amount);
+
+  insert into public.cash_closes (id, location_id, cash_session_id, counted_amount, expected_cash, difference, summary,
+                                  created_by_user, cashier_id)
+  values (p_id, v_actor.location_id, v_cash_session_id, p_counted_amount, (v_summary ->> 'expectedCash')::integer,
+          (v_summary ->> 'difference')::integer, v_summary, v_actor.user_id, v_actor.cashier_id);
+  return v_summary;
+end;
+$$;
+
+create function public.review_cash_close(p_id uuid, p_cash_close_id uuid, p_note text default null, p_cashier_session_id uuid default null)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(p_cashier_session_id, true);
+begin
+  if not v_actor.is_admin then
+    raise exception 'admin_required';
+  end if;
+  if not exists (select 1 from public.cash_closes where id = p_cash_close_id and location_id = v_actor.location_id) then
+    raise exception 'cash_close_not_found';
+  end if;
+
+  insert into public.cash_close_reviews (id, location_id, cash_close_id, note, created_by_user, cashier_id)
+  values (p_id, v_actor.location_id, p_cash_close_id, nullif(trim(p_note), ''), v_actor.user_id, v_actor.cashier_id)
+  on conflict (id) do nothing;
+  return p_id;
+end;
+$$;
+
+create function public.record_drawer_opening(p_id uuid, p_cashier_session_id uuid, p_reason text) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(p_cashier_session_id);
+begin
+  if not v_actor.is_admin then
+    raise exception 'admin_required';
+  end if;
+  if exists (select 1 from public.drawer_openings where id = p_id and location_id = v_actor.location_id) then
+    return p_id;
+  end if;
+
+  insert into public.drawer_openings (id, location_id, cash_session_id, reason, created_by_user, cashier_id)
+  values (p_id, v_actor.location_id, app.open_cash_session_id(v_actor.location_id), p_reason, v_actor.user_id, v_actor.cashier_id);
+
+  perform app.enqueue_print(v_actor.location_id, 'cashier', null,
+                            jsonb_build_object('kind', 'drawer_kick', 'createdAt', app.iso(now())));
+  return p_id;
+end;
+$$;
