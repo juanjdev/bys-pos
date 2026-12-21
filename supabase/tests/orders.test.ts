@@ -1,4 +1,4 @@
-import { newId, printJobPayload } from '@bys/core';
+import { menuChangedDetail, newId, printJobPayload } from '@bys/core';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   call,
@@ -100,6 +100,30 @@ describe('takeaway', () => {
     const payments = await service.from('payments').select('id').eq('order_id', input.orderId);
     expect(payments.data).toHaveLength(1);
     expect(await printJobs(f.locationId, input.orderId)).toHaveLength(2);
+  });
+
+  it('returns the current prices of every changed item so the cashier can refresh the draft', async () => {
+    const g = await createLocation();
+    await openCash(g);
+    await service.from('products').update({ price: 16000 }).eq('id', g.menu.burger.id);
+    await service.from('modifiers').update({ active: false }).eq('id', g.menu.extraCheese.id);
+
+    const { error } = await g.station.rpc('submit_takeaway', {
+      p_cashier_session_id: g.cashierSession,
+      p_input: {
+        orderId: newId(),
+        roundId: newId(),
+        lines: [line(g.menu.burger, 1, [g.menu.extraCheese]), line(g.menu.soda)],
+        payments: [pay('cash', 22000)],
+      },
+    });
+
+    expect(error?.message).toBe('menu_changed');
+    const detail = menuChangedDetail.parse(JSON.parse(error?.details ?? '{}'));
+    expect(detail.products).toEqual([{ productId: g.menu.burger.id, name: 'Hamburguesa sencilla', price: 16000, available: true }]);
+    expect(detail.modifiers).toEqual([
+      { productId: g.menu.burger.id, modifierId: g.menu.extraCheese.id, name: 'Queso extra', priceDelta: 3000, available: false },
+    ]);
   });
 
   it('rejects lines priced with a stale menu and keeps past lines unchanged', async () => {

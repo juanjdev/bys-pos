@@ -83,6 +83,23 @@ describe('order void', () => {
     ]);
   });
 
+  it('opens the drawer when it refunds cash, recorded as a drawer opening linked to the void', async () => {
+    const f = await createLocation();
+    await openCash(f);
+    const cash = await takeaway(f, [line(f.menu.burger)], [pay('cash', 10000), pay('card', 5000)]);
+    const card = await takeaway(f, [line(f.menu.soda)], [pay('card', 4000)]);
+    const voidId = newId();
+
+    await call(f.station, 'void_order', voidOrder(f, cash.orderId, f.cashierSession, 'Pedido equivocado', voidId));
+    await call(f.station, 'void_order', voidOrder(f, card.orderId, f.cashierSession));
+
+    const openings = await service.from('drawer_openings').select('order_event_id, reason').eq('location_id', f.locationId);
+    expect(openings.data).toEqual([{ order_event_id: voidId, reason: 'Pedido equivocado' }]);
+    const kicks = (await printJobs(f.locationId)).filter((j) => j.payload.kind === 'drawer_kick');
+    expect(kicks).toHaveLength(1);
+    expect(kicks[0]?.printer).toBe('cashier');
+  });
+
   it('is idempotent', async () => {
     const f = await createLocation();
     await openCash(f);

@@ -146,16 +146,6 @@ create table public.cash_close_reviews (
   created_at timestamptz not null default now()
 );
 
-create table public.drawer_openings (
-  id uuid primary key,
-  location_id uuid not null references public.locations (id),
-  cash_session_id uuid references public.cash_sessions (id),
-  reason text not null check (length(trim(reason)) > 0),
-  created_by_user uuid not null,
-  cashier_id uuid references public.cashiers (id),
-  created_at timestamptz not null default now()
-);
-
 -- Orders
 
 create table public.order_counters (
@@ -198,6 +188,17 @@ create table public.order_events (
   created_at timestamptz not null default now(),
   unique (order_id, kind),
   check (kind <> 'voided' or length(trim(coalesce(reason, ''))) > 0)
+);
+
+create table public.drawer_openings (
+  id uuid primary key,
+  location_id uuid not null references public.locations (id),
+  cash_session_id uuid references public.cash_sessions (id),
+  reason text not null check (length(trim(reason)) > 0),
+  order_event_id uuid unique references public.order_events (id),
+  created_by_user uuid not null,
+  cashier_id uuid references public.cashiers (id),
+  created_at timestamptz not null default now()
 );
 
 create table public.order_rounds (

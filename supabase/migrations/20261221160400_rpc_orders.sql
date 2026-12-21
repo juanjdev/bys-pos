@@ -10,6 +10,22 @@ as $$
    where o.id = p_order_id;
 $$;
 
+-- After a unique violation: a concurrent identical submit already created the order, so return it.
+-- Any other clash means the client reused an id that belongs to something else.
+create function app.existing_or_duplicate(p_order_id uuid, p_location_id uuid) returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if exists (select 1 from public.orders where id = p_order_id and location_id = p_location_id) then
+    return app.order_result(p_order_id);
+  end if;
+  raise exception 'duplicate_id';
+end;
+$$;
+
 create function app.lock_order(p_order_id uuid, p_location_id uuid) returns public.orders
 language plpgsql
 security definer
@@ -105,6 +121,9 @@ begin
   perform app.enqueue_receipt(v_order_id, p_cash_tendered);
 
   return app.order_result(v_order_id);
+exception
+  when unique_violation then
+    return app.existing_or_duplicate(v_order_id, v_actor.location_id);
 end;
 $$;
 
@@ -118,15 +137,15 @@ declare
   v_order_id uuid := (p_input ->> 'orderId')::uuid;
   v_table integer := (p_input ->> 'tableNumber')::integer;
 begin
-  if exists (select 1 from public.orders where id = v_order_id and location_id = v_actor.location_id) then
-    return app.order_result(v_order_id);
-  end if;
   if v_table is null or v_table < 1 then
     raise exception 'table_required';
   end if;
 
   perform pg_advisory_xact_lock(hashtextextended('table:' || v_actor.location_id::text || ':' || v_table::text, 0));
 
+  if exists (select 1 from public.orders where id = v_order_id and location_id = v_actor.location_id) then
+    return app.order_result(v_order_id);
+  end if;
   if exists (select 1 from public.orders o
               where o.location_id = v_actor.location_id and o.type = 'dine_in' and o.table_number = v_table
                 and app.order_state(o.id) = 'open') then
@@ -137,6 +156,9 @@ begin
   perform app.create_round(v_actor, v_order_id, (p_input ->> 'roundId')::uuid, p_input -> 'lines');
 
   return app.order_result(v_order_id);
+exception
+  when unique_violation then
+    return app.existing_or_duplicate(v_order_id, v_actor.location_id);
 end;
 $$;
 
@@ -150,12 +172,19 @@ declare
   v_order public.orders := app.lock_order((p_input ->> 'orderId')::uuid, v_actor.location_id);
   v_round_id uuid := (p_input ->> 'roundId')::uuid;
 begin
-  if not exists (select 1 from public.order_rounds where id = v_round_id and order_id = v_order.id) then
-    if v_order.type <> 'dine_in' or app.order_state(v_order.id) <> 'open' then
-      raise exception 'tab_not_open';
+  begin
+    if not exists (select 1 from public.order_rounds where id = v_round_id and order_id = v_order.id) then
+      if v_order.type <> 'dine_in' or app.order_state(v_order.id) <> 'open' then
+        raise exception 'tab_not_open';
+      end if;
+      perform app.create_round(v_actor, v_order.id, v_round_id, p_input -> 'lines');
     end if;
-    perform app.create_round(v_actor, v_order.id, v_round_id, p_input -> 'lines');
-  end if;
+  exception
+    when unique_violation then
+      if not exists (select 1 from public.order_rounds where id = v_round_id and order_id = v_order.id) then
+        raise exception 'duplicate_id';
+      end if;
+  end;
 
   return app.order_result(v_order.id)
          || (select jsonb_build_object('roundId', r.id, 'roundNo', r.round_no) from public.order_rounds r where r.id = v_round_id);
@@ -187,9 +216,14 @@ begin
       raise exception 'reason_required';
     end if;
 
-    insert into public.line_voids (id, line_id, order_id, location_id, reason, created_by_user, cashier_id)
-    values ((p_input ->> 'voidId')::uuid, v_line.id, v_order.id, v_actor.location_id, v_reason,
-            v_actor.user_id, v_actor.cashier_id);
+    begin
+      insert into public.line_voids (id, line_id, order_id, location_id, reason, created_by_user, cashier_id)
+      values ((p_input ->> 'voidId')::uuid, v_line.id, v_order.id, v_actor.location_id, v_reason,
+              v_actor.user_id, v_actor.cashier_id);
+    exception
+      when unique_violation then
+        raise exception 'duplicate_id';
+    end;
 
     perform app.enqueue_print(
       v_actor.location_id, 'kitchen', v_order.id,
@@ -231,7 +265,12 @@ begin
     raise exception 'no_open_cash_session';
   end if;
 
-  perform app.insert_payments(v_order.id, v_cash_session_id, v_actor, coalesce(p_input -> 'payments', '[]'::jsonb));
+  begin
+    perform app.insert_payments(v_order.id, v_cash_session_id, v_actor, coalesce(p_input -> 'payments', '[]'::jsonb));
+  exception
+    when unique_violation then
+      raise exception 'duplicate_id';
+  end;
   perform app.assert_cash_tendered(v_order.id, p_cash_tendered);
   perform app.close_order(v_actor, v_order.id, v_cash_session_id);
   perform app.enqueue_receipt(v_order.id, p_cash_tendered);
@@ -280,9 +319,14 @@ begin
     raise exception 'no_open_cash_session';
   end if;
 
-  insert into public.order_events (id, order_id, location_id, kind, cash_session_id, reason, created_by_user, cashier_id)
-  values (v_event_id, v_order.id, v_actor.location_id, 'voided', v_cash_session_id, v_reason,
-          v_actor.user_id, v_actor.cashier_id);
+  begin
+    insert into public.order_events (id, order_id, location_id, kind, cash_session_id, reason, created_by_user, cashier_id)
+    values (v_event_id, v_order.id, v_actor.location_id, 'voided', v_cash_session_id, v_reason,
+            v_actor.user_id, v_actor.cashier_id);
+  exception
+    when unique_violation then
+      raise exception 'duplicate_id';
+  end;
 
   insert into public.payment_voids (payment_id, order_event_id, location_id, cash_session_id, method, amount, reason,
                                     created_by_user, cashier_id)
@@ -291,6 +335,15 @@ begin
     from public.payments p
    where p.order_id = v_order.id
      and not exists (select 1 from public.payment_voids pv where pv.payment_id = p.id);
+
+  -- Handing cash back opens the drawer, recorded as a drawer opening tied to this void.
+  if exists (select 1 from public.payment_voids where order_event_id = v_event_id and method = 'cash') then
+    insert into public.drawer_openings (id, location_id, cash_session_id, reason, order_event_id, created_by_user, cashier_id)
+    values (gen_random_uuid(), v_actor.location_id, v_cash_session_id, v_reason, v_event_id,
+            v_actor.user_id, v_actor.cashier_id);
+    perform app.enqueue_print(v_actor.location_id, 'cashier', v_order.id,
+                              jsonb_build_object('kind', 'drawer_kick', 'createdAt', app.iso(now())));
+  end if;
 
   select jsonb_agg(jsonb_build_object('roundNo', r.round_no, 'lines', r.lines) order by r.round_no)
     into v_rounds

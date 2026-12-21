@@ -69,6 +69,7 @@ set search_path = ''
 as $$
 declare
   v_actor app.actor := app.require_actor(null, true);
+  v_location_id uuid;
 begin
   if v_actor.cashier_id is not null or not v_actor.is_admin then
     raise exception 'admin_required';
@@ -77,7 +78,15 @@ begin
     raise exception 'invalid_pin_format';
   end if;
 
-  if exists (select 1 from public.cashiers where id = p_id and location_id = v_actor.location_id) then
+  -- Serializes concurrent saves of the same cashier; the last one wins, none is lost.
+  perform pg_advisory_xact_lock(hashtextextended('cashier:' || p_id::text, 0));
+
+  select location_id into v_location_id from public.cashiers where id = p_id;
+  if found and v_location_id <> v_actor.location_id then
+    raise exception 'duplicate_id';
+  end if;
+
+  if found then
     update public.cashiers
        set name = p_name,
            role = p_role,
@@ -117,6 +126,9 @@ begin
   insert into public.cash_sessions (id, location_id, opening_amount, created_by_user, cashier_id)
   values (p_id, v_actor.location_id, p_opening_amount, v_actor.user_id, v_actor.cashier_id);
   return p_id;
+exception
+  when unique_violation then
+    raise exception 'duplicate_id';
 end;
 $$;
 
@@ -151,6 +163,9 @@ begin
   values (p_id, v_actor.location_id, v_cash_session_id, p_direction, p_amount, p_reason, nullif(trim(p_note), ''),
           v_actor.user_id, v_actor.cashier_id);
   return p_id;
+exception
+  when unique_violation then
+    raise exception 'duplicate_id';
 end;
 $$;
 
@@ -271,6 +286,9 @@ begin
   values (p_id, v_actor.location_id, v_cash_session_id, p_counted_amount, (v_summary ->> 'expectedCash')::integer,
           (v_summary ->> 'difference')::integer, v_summary, v_actor.user_id, v_actor.cashier_id);
   return v_summary;
+exception
+  when unique_violation then
+    raise exception 'duplicate_id';
 end;
 $$;
 
@@ -293,6 +311,13 @@ begin
   insert into public.cash_close_reviews (id, location_id, cash_close_id, note, created_by_user, cashier_id)
   values (p_id, v_actor.location_id, p_cash_close_id, nullif(trim(p_note), ''), v_actor.user_id, v_actor.cashier_id)
   on conflict (id) do nothing;
+
+  if not found and not exists (
+    select 1 from public.cash_close_reviews
+     where id = p_id and location_id = v_actor.location_id and cash_close_id = p_cash_close_id
+  ) then
+    raise exception 'duplicate_id';
+  end if;
   return p_id;
 end;
 $$;
@@ -308,12 +333,18 @@ begin
   if not v_actor.is_admin then
     raise exception 'admin_required';
   end if;
-  if exists (select 1 from public.drawer_openings where id = p_id and location_id = v_actor.location_id) then
-    return p_id;
-  end if;
 
   insert into public.drawer_openings (id, location_id, cash_session_id, reason, created_by_user, cashier_id)
-  values (p_id, v_actor.location_id, app.open_cash_session_id(v_actor.location_id), p_reason, v_actor.user_id, v_actor.cashier_id);
+  values (p_id, v_actor.location_id, app.open_cash_session_id(v_actor.location_id), p_reason, v_actor.user_id, v_actor.cashier_id)
+  on conflict (id) do nothing;
+
+  if not found then
+    if exists (select 1 from public.drawer_openings
+                where id = p_id and location_id = v_actor.location_id and reason = p_reason and order_event_id is null) then
+      return p_id;
+    end if;
+    raise exception 'duplicate_id';
+  end if;
 
   perform app.enqueue_print(v_actor.location_id, 'cashier', null,
                             jsonb_build_object('kind', 'drawer_kick', 'createdAt', app.iso(now())));

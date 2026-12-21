@@ -180,47 +180,76 @@ as $$
 declare
   v_line jsonb;
   v_modifier jsonb;
+  v_quantity integer;
   v_product public.products;
   v_menu_modifier public.modifiers;
-  v_quantity integer;
+  v_linked boolean;
+  v_changed_products jsonb := '[]'::jsonb;
+  v_changed_modifiers jsonb := '[]'::jsonb;
 begin
   if jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then
     raise exception 'lines_required';
   end if;
 
+  -- First pass: compare every line and modifier with the current menu and collect what changed,
+  -- so the cashier sees all new prices at once.
   for v_line in select * from jsonb_array_elements(p_lines) loop
-    select * into v_product
-      from public.products
-     where id = (v_line ->> 'productId')::uuid and location_id = p_location_id and active;
-    if not found
-       or v_product.name is distinct from v_line ->> 'productName'
-       or v_product.price is distinct from (v_line ->> 'unitPrice')::integer then
-      raise exception 'menu_changed' using detail = coalesce(v_line ->> 'productName', '');
-    end if;
-
     v_quantity := (v_line ->> 'quantity')::integer;
     if v_quantity is null or v_quantity < 1 then
       raise exception 'invalid_quantity';
     end if;
 
-    insert into public.order_lines (id, order_id, round_id, location_id, product_id, product_name, unit_price, quantity)
-    values ((v_line ->> 'id')::uuid, p_order_id, p_round_id, p_location_id, v_product.id, v_product.name, v_product.price, v_quantity);
+    select * into v_product
+      from public.products
+     where id = (v_line ->> 'productId')::uuid and location_id = p_location_id;
+    if not found
+       or not v_product.active
+       or v_product.name is distinct from v_line ->> 'productName'
+       or v_product.price is distinct from (v_line ->> 'unitPrice')::integer then
+      v_changed_products := v_changed_products || jsonb_build_array(jsonb_build_object(
+        'productId', v_line ->> 'productId',
+        'name', coalesce(v_product.name, v_line ->> 'productName'),
+        'price', coalesce(v_product.price, (v_line ->> 'unitPrice')::integer),
+        'available', coalesce(v_product.active, false)));
+    end if;
 
     for v_modifier in select * from jsonb_array_elements(coalesce(v_line -> 'modifiers', '[]'::jsonb)) loop
-      select m.* into v_menu_modifier
-        from public.modifiers m
-        join public.product_modifiers pm on pm.modifier_id = m.id and pm.product_id = v_product.id
-       where m.id = (v_modifier ->> 'modifierId')::uuid and m.location_id = p_location_id and m.active;
-      if not found
+      select * into v_menu_modifier
+        from public.modifiers
+       where id = (v_modifier ->> 'modifierId')::uuid and location_id = p_location_id;
+      v_linked := exists (select 1 from public.product_modifiers
+                           where product_id = (v_line ->> 'productId')::uuid
+                             and modifier_id = (v_modifier ->> 'modifierId')::uuid);
+      if v_menu_modifier.id is null
+         or not v_menu_modifier.active
+         or not v_linked
          or v_menu_modifier.name is distinct from v_modifier ->> 'modifierName'
          or v_menu_modifier.price_delta is distinct from (v_modifier ->> 'priceDelta')::integer then
-        raise exception 'menu_changed' using detail = coalesce(v_modifier ->> 'modifierName', '');
+        v_changed_modifiers := v_changed_modifiers || jsonb_build_array(jsonb_build_object(
+          'productId', v_line ->> 'productId',
+          'modifierId', v_modifier ->> 'modifierId',
+          'name', coalesce(v_menu_modifier.name, v_modifier ->> 'modifierName'),
+          'priceDelta', coalesce(v_menu_modifier.price_delta, (v_modifier ->> 'priceDelta')::integer),
+          'available', coalesce(v_menu_modifier.active and v_linked, false)));
       end if;
-
-      insert into public.order_line_modifiers (id, line_id, location_id, modifier_id, modifier_name, price_delta)
-      values ((v_modifier ->> 'id')::uuid, (v_line ->> 'id')::uuid, p_location_id, v_menu_modifier.id,
-              v_menu_modifier.name, v_menu_modifier.price_delta);
     end loop;
+  end loop;
+
+  if jsonb_array_length(v_changed_products) > 0 or jsonb_array_length(v_changed_modifiers) > 0 then
+    raise exception 'menu_changed'
+      using detail = jsonb_build_object('products', v_changed_products, 'modifiers', v_changed_modifiers)::text;
+  end if;
+
+  -- Second pass: store the snapshot. Everything matched the current menu.
+  for v_line in select * from jsonb_array_elements(p_lines) loop
+    insert into public.order_lines (id, order_id, round_id, location_id, product_id, product_name, unit_price, quantity)
+    values ((v_line ->> 'id')::uuid, p_order_id, p_round_id, p_location_id, (v_line ->> 'productId')::uuid,
+            v_line ->> 'productName', (v_line ->> 'unitPrice')::integer, (v_line ->> 'quantity')::integer);
+
+    insert into public.order_line_modifiers (id, line_id, location_id, modifier_id, modifier_name, price_delta)
+    select (m ->> 'id')::uuid, (v_line ->> 'id')::uuid, p_location_id, (m ->> 'modifierId')::uuid,
+           m ->> 'modifierName', (m ->> 'priceDelta')::integer
+      from jsonb_array_elements(coalesce(v_line -> 'modifiers', '[]'::jsonb)) m;
   end loop;
 end;
 $$;

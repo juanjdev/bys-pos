@@ -6,16 +6,20 @@ as $$
 declare
   v_actor app.actor := app.require_actor(p_cashier_session_id);
 begin
-  if exists (select 1 from public.print_jobs where id = p_id and location_id = v_actor.location_id) then
-    return p_id;
+  if not exists (select 1 from public.print_jobs where id = p_job_id and location_id = v_actor.location_id) then
+    raise exception 'print_job_not_found';
   end if;
 
   insert into public.print_jobs (id, location_id, printer, order_id, payload, reprint, reprint_of)
   select p_id, j.location_id, j.printer, j.order_id, j.payload, true, j.id
     from public.print_jobs j
-   where j.id = p_job_id and j.location_id = v_actor.location_id;
-  if not found then
-    raise exception 'print_job_not_found';
+   where j.id = p_job_id and j.location_id = v_actor.location_id
+  on conflict (id) do nothing;
+
+  if not found and not exists (
+    select 1 from public.print_jobs where id = p_id and location_id = v_actor.location_id and reprint_of = p_job_id
+  ) then
+    raise exception 'duplicate_id';
   end if;
   return p_id;
 end;
@@ -91,6 +95,13 @@ begin
   insert into public.connectivity_events (id, location_id, agent_user_id, started_at, ended_at)
   values (p_id, v_agent.location_id, v_agent.user_id, p_started_at, p_ended_at)
   on conflict (id) do nothing;
+
+  if not found and not exists (
+    select 1 from public.connectivity_events
+     where id = p_id and agent_user_id = v_agent.user_id and started_at = p_started_at and ended_at = p_ended_at
+  ) then
+    raise exception 'duplicate_id';
+  end if;
 end;
 $$;
 
