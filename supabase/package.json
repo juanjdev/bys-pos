@@ -1,0 +1,22 @@
+{
+  "name": "@bys/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "supabase start --workdir ..",
+    "stop": "supabase stop --workdir ..",
+    "reset": "supabase db reset --workdir ..",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@bys/core": "workspace:*",
+    "@supabase/supabase-js": "^2.121.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
