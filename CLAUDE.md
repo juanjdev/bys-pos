@@ -1,0 +1,116 @@
+# Buenas y Santas POS
+
+## Context
+
+Buenas y Santas is a small fast-food restaurant (comidas rápidas) in Colombia run by my parents. This is the first step in digitalizing the business: a custom POS that also covers the back-office work my dad currently does by hand (daily cash close, monthly close, expenses, inventory).
+
+I'm building it myself as a side project instead of buying an off-the-shelf POS (Siigo, Loggro, Alegra, etc.). The reason is fit: the software should match how my parents actually run the business, not the other way around. The trade-off is that I am also the support team, so reliability and simplicity matter more than features.
+
+Users:
+- Cashier: takes orders, manages open tabs per table, sees the kitchen queue, charges, closes the cash session.
+- Kitchen: receives printed tickets. No screen in M1.
+- My dad (owner/admin): manages the business from the restaurant or from home through the same web app. He is not technical.
+
+UI language is Spanish (es-CO). Currency is COP, with no decimals.
+
+## Out of scope (for now)
+
+- Electronic invoicing / DIAN (documento equivalente electrónico POS, factura electrónica). Explicitly deferred. Don't design around it yet, but don't make choices that would make adding it later painful (keep sales and payments as immutable records).
+- Card terminal integration. Card payments go through a separate datáfono; the POS only records the payment method.
+- Delivery, discounts, courtesies, tips and split bill.
+- Multi-location features. Only one sede for now, but every business table carries `location_id` from day one.
+
+## Scope, deliberately small
+
+### M1: go-live (the only thing being built now)
+
+1. Menu: products, categories, prices, simple modifiers (e.g. "sin cebolla", extras).
+2. Two order types:
+   - Takeaway: paid at order time. Order, payments, kitchen ticket and receipt are created in one transaction; if the payment is invalid, nothing is created and nothing prints.
+   - Dine-in: an open tab per table, paid at the end. Items can be added at any time; each addition is a new round of append-only lines and prints a kitchen ticket with only the new items ("Ronda N", table number). Only one open tab per table. The tab closes with the payment. The table is a plain number field.
+3. Line void on open tabs: a cashier or admin voids a single line with a reason. It is a new record, the line is excluded from totals, and a kitchen ticket marked "ANULADO" prints with the item, the table and the round. Voiding a whole order is also available.
+4. Kitchen queue per round: a round is "en cocina" once its ticket is sent, and the cashier marks it "entregado". Each round shows its elapsed time. The status model is extensible so a KDS can add more statuses later.
+5. Kitchen tickets printed on a network thermal printer.
+6. Payments: cash / card / transfer (Nequi, Daviplata). An order can be paid with several methods (e.g. part cash, part Nequi) as long as the non-voided payments add up exactly to the order total. This is not split bill. Change is computed on the cash portion only. Receipt printed, cash drawer opens when there is cash.
+7. Cash session and close (cierre de caja), done at the restaurant because the count is physical: opening cash, cash movements (cash in / cash out with a preset reason and an optional note), sales by payment method, expected vs counted, difference. The admin reviews closes from home and can mark one as reviewed with a note (a new record, not an edit). The exact process with my parents is not settled yet, so keep this flow in one place and easy to change.
+8. Admin from home: menu and prices, orders and open tabs, cash closes, daily sales by payment method.
+9. Auth: PIN (4 digits) for cashiers at the SAT; email + password for the owner.
+10. Backups and SAT setup (kiosk browser + print agent) before go-live.
+
+### M2: offline fallback
+
+When the internet is down, the cashier keeps working through the print agent:
+- the agent holds a durable local queue on disk (not browser storage);
+- the cashier UI can create orders, print kitchen tickets and receipts, and record payments through the agent;
+- everything uploads automatically on reconnect (idempotent inserts) and is flagged as "created offline" in the admin views;
+- the menu and hashed cashier PINs are cached from the last sync; a stale menu during an outage is acceptable;
+- closing a cash session requires connectivity;
+- offline order numbers use their own series so they never collide with cloud ones.
+
+### Later (after M2)
+
+- Expenses, inventory by recipe, monthly close.
+- Kitchen display screen (KDS), visual table map.
+- Multiple locations.
+
+When in doubt, cut scope. A boring, reliable system the restaurant uses daily beats a complete system that never ships.
+
+## Architecture principles
+
+- Cloud-first: one web app on Supabase is the source of truth for the cashier and for the owner at home. The only local component in M1 is a small print agent on the SAT. Decision record: `docs/adr/0001-cloud-first-with-print-agent.md`.
+- M1 must not block M2. These rules hold from day one:
+  - IDs are UUIDv7 generated on the client; every write is idempotent (`on conflict (id) do nothing`).
+  - Orders, rounds, lines, line voids, payments, cash movements, drawer openings, closes and close reviews are append-only. Corrections are new records, never edits. The database enforces it.
+  - Order lines and modifiers snapshot product name and price at the time of sale. Changing the menu never alters past orders or closes.
+  - Order numbers don't depend on a single cloud sequence: `series + seq`, unique per location and business day; offline orders in M2 use their own series.
+  - The cashier UI talks to a data-source interface that can be swapped between the cloud and the local agent.
+- Printing never blocks an order or payment. Print jobs are recorded with a status. Automatic retry only when no bytes were written; after a partial write the job is "unknown" and only a manual reprint sends it again. Manual reprints are marked "REIMPRESIÓN".
+- The print agent logs connectivity loss and recovery (start, end, duration) from day one, so we know how often M2 is actually needed.
+- Money is stored as integers (COP).
+- Everything is stored in UTC and displayed in America/Bogota.
+
+## Stack (locked)
+
+- Next.js (App Router, TypeScript), Tailwind CSS + shadcn/ui. One app for the cashier and the admin.
+- Supabase: Postgres, Auth, Realtime. Writes go through Postgres functions (RPCs) that validate input.
+- Print agent: small Node 26 service on the SAT. Subscribes to print jobs via Supabase Realtime (with polling after reconnecting), sends ESC/POS over TCP 9100, reports job status and a heartbeat.
+- pnpm workspaces, Vitest, zod, Supabase CLI (local stack on Docker).
+- Shared pure domain logic lives in `packages/core`, written test-first.
+
+## Hosting and cost
+
+Target: USD 0/month until go-live, apart from the domain.
+- Vercel Hobby. Its terms limit it to personal, non-commercial use, so it is for building and testing; production hosting is decided before go-live (Vercel Pro or Cloudflare). Keep the app portable: no Vercel-only features (KV, Blob, Edge Config, Vercel Cron, `@vercel/*` SDKs). Moving hosts must be a config change, not a rewrite.
+- Supabase Free. Daily use prevents the inactivity pause. Don't rely on plan-specific features; upgrading to Pro must need no code changes.
+- Backups: nightly `pg_dump` with a read-only role, run by GitHub Actions on the private repo, uploaded to a bucket I control (R2 or B2), keeping 30 copies. Database credentials live only in GitHub secrets, never on the SAT.
+- Paid plans are revisited before go-live; my parents decide then.
+
+## Security
+
+- RLS on every table, deny by default.
+- The SAT signs in as its own device user. Cashier PINs are verified by a database function only the device can call, hashed with bcrypt and locked out after repeated failures. A PIN is never a login from the internet.
+- The owner signs in with email + password, with lockout on repeated failures enforced by the app (Supabase's built-in limit is per IP only). Public sign-up is disabled. Admin route protection goes through a single guard, so MFA can be added later in one place.
+- The print agent has its own restricted user: it can only read and update its location's print jobs and write heartbeats and connectivity events.
+- The Supabase service-role key lives only on the server, never on the SAT.
+
+Domain: `pos.buenasysantas.food`
+
+## Hardware and network
+
+- Cashier: SAT N150 all-in-one POS terminal, 15" touchscreen, 8 GB RAM, 256 GB SSD, Ethernet. Windows or Linux variant only, never Android. CPU to be confirmed on the unit. OS not decided yet.
+- It runs only the browser in kiosk mode and the print agent.
+- Screen: the UI targets 1024x768 and 1366x768 until the real resolution is confirmed. Touch-first, large targets, nothing that depends on hover. A USB keyboard stays at the restaurant for admin tasks that need typing.
+- Printers: two 80 mm thermal printers on Ethernet (TCP 9100), kitchen and cashier. The cash drawer connects to the cashier printer via RJ11. No USB printing.
+- Network: the ISP's router plus an unmanaged gigabit switch; printers on fixed IPs (DHCP reservation). Optional 4G failover.
+- UPS for the SAT, router, switch and printers. Power outages are covered by hardware, not software.
+- In M1, an internet outage means a paper fallback (comanda pad, entered later).
+
+## Working rules for Claude Code
+
+- This is a personal project on a work computer. Never use, configure or reference corporate email, accounts or credentials.
+- Never change git config.
+- Never commit, push, add remotes or open PRs. When a commit is appropriate, give me the git commands and I'll run them.
+- Never add Claude/AI as co-author on anything.
+- Code should read like a human wrote it: minimal comments, no emojis in logs or output.
+- Code, identifiers and commits in English; user-facing UI text in Spanish.
+- Prefer small, reviewable changes. Ask before adding a new dependency or changing the architecture.
