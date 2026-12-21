@@ -28,11 +28,17 @@ UI language is Spanish (es-CO). Currency is COP, with no decimals.
 2. Two order types:
    - Takeaway: paid at order time. Order, payments, kitchen ticket and receipt are created in one transaction; if the payment is invalid, nothing is created and nothing prints.
    - Dine-in: an open tab per table, paid at the end. Items can be added at any time; each addition is a new round of append-only lines and prints a kitchen ticket with only the new items ("Ronda N", table number). Only one open tab per table. The tab closes with the payment. The table is a plain number field.
-3. Line void on open tabs: a cashier or admin voids a single line with a reason. It is a new record, the line is excluded from totals, and a kitchen ticket marked "ANULADO" prints with the item, the table and the round. Voiding a whole order is also available.
+3. Voids, always as new records, never edits. A correction is a void plus a new order.
+   - Line void on open tabs: a cashier or admin voids a single line with a reason. The line is excluded from totals, and a kitchen ticket marked "ANULADO" prints with the item, the table and the round.
+   - Order void: works on open and closed orders, takeaway and dine-in, with a required reason. It records a void for the order and a void (refund) for each of its non-voided payments.
+   - Permissions: a cashier can void a closed order only while the cash session in which it was paid is still open. After that session is closed, only an admin can void it.
+   - Cash effect: refunds are recorded in the current open cash session, per payment method, separate from manual cash movements. Cash refunds lower expected cash there. A closed cash close is never altered; voiding an order from an earlier session shows up as a refund in today's session. Card and transfer refunds are recorded too, but the actual refund on the datáfono or Nequi happens outside the system.
+   - Kitchen: if any round of a voided order is not yet "entregado", an "ANULADO" ticket prints for those rounds.
+   - Voids are highlighted in the admin views and summarized in the cash close (count, amount, by user, with reasons).
 4. Kitchen queue per round: a round is "en cocina" once its ticket is sent, and the cashier marks it "entregado". Each round shows its elapsed time. The status model is extensible so a KDS can add more statuses later.
 5. Kitchen tickets printed on a network thermal printer.
 6. Payments: cash / card / transfer (Nequi, Daviplata). An order can be paid with several methods (e.g. part cash, part Nequi) as long as the non-voided payments add up exactly to the order total. This is not split bill. Change is computed on the cash portion only. Receipt printed, cash drawer opens when there is cash.
-7. Cash session and close (cierre de caja), done at the restaurant because the count is physical: opening cash, cash movements (cash in / cash out with a preset reason and an optional note), sales by payment method, expected vs counted, difference. The admin reviews closes from home and can mark one as reviewed with a note (a new record, not an edit). The exact process with my parents is not settled yet, so keep this flow in one place and easy to change.
+7. Cash session and close (cierre de caja), done at the restaurant because the count is physical: opening cash, cash movements (cash in / cash out with a preset reason and an optional note), sales and refunds by payment method, expected vs counted, difference, and a summary of voids. Expected cash = opening + cash sales - cash refunds + cash in - cash out. Payments and refunds need an open cash session. The admin reviews closes from home and can mark one as reviewed with a note (a new record, not an edit). The exact process with my parents is not settled yet, so keep this flow in one place and easy to change.
 8. Admin from home: menu and prices, orders and open tabs, cash closes, daily sales by payment method.
 9. Auth: PIN (4 digits) for cashiers at the SAT; email + password for the owner.
 10. Backups and SAT setup (kiosk browser + print agent) before go-live.
@@ -60,7 +66,7 @@ When in doubt, cut scope. A boring, reliable system the restaurant uses daily be
 - Cloud-first: one web app on Supabase is the source of truth for the cashier and for the owner at home. The only local component in M1 is a small print agent on the SAT. Decision record: `docs/adr/0001-cloud-first-with-print-agent.md`.
 - M1 must not block M2. These rules hold from day one:
   - IDs are UUIDv7 generated on the client; every write is idempotent (`on conflict (id) do nothing`).
-  - Orders, rounds, lines, line voids, payments, cash movements, drawer openings, closes and close reviews are append-only. Corrections are new records, never edits. The database enforces it.
+  - Orders, rounds, lines, line voids, order events and voids, payments, payment voids (refunds), cash movements, drawer openings, closes and close reviews are append-only. Corrections are new records, never edits. The database enforces it.
   - Order lines and modifiers snapshot product name and price at the time of sale. Changing the menu never alters past orders or closes.
   - Order numbers don't depend on a single cloud sequence: `series + seq`, unique per location and business day; offline orders in M2 use their own series.
   - The cashier UI talks to a data-source interface that can be swapped between the cloud and the local agent.
@@ -84,6 +90,19 @@ Target: USD 0/month until go-live, apart from the domain.
 - Supabase Free. Daily use prevents the inactivity pause. Don't rely on plan-specific features; upgrading to Pro must need no code changes.
 - Backups: nightly `pg_dump` with a read-only role, run by GitHub Actions on the private repo, uploaded to a bucket I control (R2 or B2), keeping 30 copies. Database credentials live only in GitHub secrets, never on the SAT.
 - Paid plans are revisited before go-live; my parents decide then.
+
+## Environments
+
+- Development (steps 1-9) runs fully local: Supabase through the CLI on Docker, and a fake TCP printer for printing. No cloud accounts are needed to develop.
+- Staging: once the cashier flow works locally (around step 6), a Supabase cloud project and a Vercel Hobby project get a test deploy. The goal is to catch what doesn't show up locally (env vars, Realtime in production, the print agent connecting from another network) and to test on the real SAT as soon as it arrives.
+- Production: step 10 only. Production environment, backups bucket, domain, SAT packaging and the paid plan decision.
+
+## Accounts and secrets
+
+- I create every cloud account and project myself (Supabase, Vercel, R2/B2, domain registrar), always with my personal account (GitHub `juanjdev`, personal email), never a corporate one. Claude guides me through it and configures the code, but never creates accounts, signs in, or runs commands that authenticate against these services on my behalf.
+- Secrets (Supabase keys, database URLs, agent credentials) live only in `.env.local` files and in the hosting/CI secret stores. `.gitignore` covers `.env*` except `.env.example`.
+- Every app that reads environment variables ships an `.env.example` with placeholder values documenting each variable, updated in the same change that adds the variable.
+- Never print secrets in logs, test output or command output.
 
 ## Security
 
