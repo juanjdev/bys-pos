@@ -32,7 +32,7 @@ UI language is Spanish (es-CO). Currency is COP, with no decimals.
    - Line void on open tabs: a cashier or admin voids a single line with a reason. The line is excluded from totals, and a kitchen ticket marked "ANULADO" prints with the item, the table and the round.
    - Order void: works on open and closed orders, takeaway and dine-in, with a required reason. It records a void for the order and a void (refund) for each of its non-voided payments.
    - Permissions: a cashier can void a closed order only while the cash session in which it was paid is still open. After that session is closed, only an admin can void it.
-   - Cash effect: refunds are recorded in the current open cash session, per payment method, separate from manual cash movements. Cash refunds lower expected cash there. A closed cash close is never altered; voiding an order from an earlier session shows up as a refund in today's session. Card and transfer refunds are recorded too, but the actual refund on the datáfono or Nequi happens outside the system.
+   - Cash effect: refunds are recorded in the current open cash session, per payment method, separate from manual cash movements. Cash refunds lower expected cash there. A closed cash close is never altered; voiding an order from an earlier session shows up as a refund in today's session. Card and transfer refunds are recorded too, but the actual refund on the datáfono or Nequi happens outside the system. A cash refund opens the drawer, recorded as a drawer opening linked to the void.
    - Kitchen: if any round of a voided order is not yet "entregado", an "ANULADO" ticket prints for those rounds.
    - Voids are highlighted in the admin views and summarized in the cash close (count, amount, by user, with reasons).
 4. Kitchen queue per round: a round is "en cocina" once its ticket is sent, and the cashier marks it "entregado". Each round shows its elapsed time. The status model is extensible so a KDS can add more statuses later.
@@ -65,9 +65,10 @@ When in doubt, cut scope. A boring, reliable system the restaurant uses daily be
 
 - Cloud-first: one web app on Supabase is the source of truth for the cashier and for the owner at home. The only local component in M1 is a small print agent on the SAT. Decision record: `docs/adr/0001-cloud-first-with-print-agent.md`.
 - M1 must not block M2. These rules hold from day one:
-  - IDs are UUIDv7 generated on the client; every write is idempotent (`on conflict (id) do nothing`).
+  - IDs are UUIDv7 generated on the client; every write is idempotent. A retried or concurrent identical submit returns the existing record, never a raw database error; an id reused for something else fails with `duplicate_id`.
   - Orders, rounds, lines, line voids, order events and voids, payments, payment voids (refunds), cash movements, drawer openings, closes and close reviews are append-only. Corrections are new records, never edits. The database enforces it.
   - Order lines and modifiers snapshot product name and price at the time of sale. Changing the menu never alters past orders or closes.
+  - In M1 the server checks the snapshot against the current menu. On a mismatch it fails with `menu_changed` and returns the current price and availability of every affected item, so the cashier UI can refresh the draft, show "el precio de X cambió" and let the cashier confirm without losing it. In M2, orders created offline with cached prices are accepted as-is.
   - Order numbers don't depend on a single cloud sequence: `series + seq`, unique per location and business day; offline orders in M2 use their own series.
   - The cashier UI talks to a data-source interface that can be swapped between the cloud and the local agent.
 - Printing never blocks an order or payment. Print jobs are recorded with a status. Automatic retry only when no bytes were written; after a partial write the job is "unknown" and only a manual reprint sends it again. Manual reprints are marked "REIMPRESIÓN".
@@ -82,6 +83,7 @@ When in doubt, cut scope. A boring, reliable system the restaurant uses daily be
 - Print agent: small Node 26 service on the SAT. Subscribes to print jobs via Supabase Realtime (with polling after reconnecting), sends ESC/POS over TCP 9100, reports job status and a heartbeat.
 - pnpm workspaces, Vitest, zod, Supabase CLI (local stack on Docker).
 - Shared pure domain logic lives in `packages/core`, written test-first.
+- Database migrations live in `supabase/migrations`. Until the staging environment exists, they may be edited in place (only local databases have applied them; run `supabase db reset`). From staging on, every change is a new migration.
 
 ## Hosting and cost
 
