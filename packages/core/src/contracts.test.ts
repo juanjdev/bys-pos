@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { newId } from './ids.ts';
-import { closeTabInput, openTabInput, printJobPayload, submitTakeawayInput, voidLineInput } from './contracts.ts';
+import {
+  closeTabInput,
+  menuChangedDetail,
+  openTabInput,
+  printJobPayload,
+  submitTakeawayInput,
+  voidLineInput,
+} from './contracts.ts';
 
 const line = (unitPrice = 15000) => ({
   id: newId(),
@@ -101,5 +108,17 @@ describe('contracts', () => {
     expect(printJobPayload.safeParse({ kind: 'drawer_kick', createdAt: '2026-12-21T19:00:00Z' }).success).toBe(true);
     expect(printJobPayload.safeParse({ ...kitchen, kind: 'kds_update' }).success).toBe(false);
     expect(printJobPayload.safeParse({ ...kitchen, lines: [] }).success).toBe(false);
+  });
+});
+
+describe('menu changed detail', () => {
+  it('describes the current price and availability of each affected item', () => {
+    const detail = {
+      products: [{ productId: newId(), name: 'Gaseosa', price: 5000, available: true }],
+      modifiers: [{ productId: newId(), modifierId: newId(), name: 'Queso extra', priceDelta: 3500, available: false }],
+    };
+
+    expect(menuChangedDetail.safeParse(detail).success).toBe(true);
+    expect(menuChangedDetail.safeParse({ products: [{ productId: newId(), name: 'Gaseosa', price: -1, available: true }], modifiers: [] }).success).toBe(false);
   });
 });

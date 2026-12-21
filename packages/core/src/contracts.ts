@@ -75,6 +75,15 @@ export const closeTabInput = z.strictObject({
   payments: z.array(paymentInput),
 });
 
+// Returned in the error detail when a submit was priced with a stale menu, so the cashier
+// can refresh the draft with current prices and confirm instead of starting over.
+export const menuChangedDetail = z.strictObject({
+  products: z.array(z.strictObject({ productId: ref, name: text, price: cop, available: z.boolean() })),
+  modifiers: z.array(
+    z.strictObject({ productId: ref, modifierId: ref, name: text, priceDelta: cop, available: z.boolean() }),
+  ),
+});
+
 const ticketLine = z.strictObject({
   quantity: z.int().positive(),
   productName: text,
@@ -143,3 +152,4 @@ export type VoidLineInput = z.infer<typeof voidLineInput>;
 export type VoidOrderInput = z.infer<typeof voidOrderInput>;
 export type CloseTabInput = z.infer<typeof closeTabInput>;
 export type PrintJobPayload = z.infer<typeof printJobPayload>;
+export type MenuChangedDetail = z.infer<typeof menuChangedDetail>;
