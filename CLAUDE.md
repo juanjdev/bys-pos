@@ -38,6 +38,9 @@ UI language is Spanish (es-CO). Currency is COP, with no decimals.
 4. Kitchen queue per round: a round is "en cocina" once its ticket is sent, and the cashier marks it "entregado". Each round shows its elapsed time. The status model is extensible so a KDS can add more statuses later.
 5. Kitchen tickets printed on a network thermal printer.
 6. Payments: cash / card / transfer (Nequi, Daviplata). An order can be paid with several methods (e.g. part cash, part Nequi) as long as the non-voided payments add up exactly to the order total. This is not split bill. Change is computed on the cash portion only. Receipt printed, cash drawer opens when there is cash.
+   - Cashier drawer access: while a cash session is open, any cashier can tap "Abrir cajón" and pick a reason with one tap: "Pago a proveedor", "Compra", "Cambio/sencillo", "Emergencia", "Otro" (optional note). Reasons that move money ("Pago a proveedor" and "Compra" out, "Cambio/sencillo" in or out) ask for the amount and record a cash movement linked to the opening, so the close reconciles. "Emergencia" and "Otro" open immediately with no amount.
+   - The drawer also opens automatically when a cash session is opened, when a cash movement is recorded, and when the cashier starts the count for the close.
+   - Every opening is a drawer_openings record (user, reason, note, time, linked record or movement), visible to the admin from home and listed in the cash close.
 7. Cash session and close (cierre de caja), done at the restaurant because the count is physical: opening cash, cash movements (cash in / cash out with a preset reason and an optional note), sales and refunds by payment method, expected vs counted, difference, and a summary of voids. Expected cash = opening + cash sales - cash refunds + cash in - cash out. Payments and refunds need an open cash session. The admin reviews closes from home and can mark one as reviewed with a note (a new record, not an edit). The exact process with my parents is not settled yet, so keep this flow in one place and easy to change.
 8. Admin from home: menu and prices, orders and open tabs, cash closes, daily sales by payment method.
 9. Auth: PIN (4 digits) for cashiers at the SAT; email + password for the owner.
@@ -72,6 +75,7 @@ When in doubt, cut scope. A boring, reliable system the restaurant uses daily be
   - Order numbers don't depend on a single cloud sequence: `series + seq`, unique per location and business day; offline orders in M2 use their own series.
   - The cashier UI talks to a data-source interface that can be swapped between the cloud and the local agent.
 - Printing never blocks an order or payment. Print jobs are recorded with a status. Automatic retry only when no bytes were written; after a partial write the job is "unknown" and only a manual reprint sends it again. Manual reprints are marked "REIMPRESIÓN".
+- A ticket counts as printed once all its bytes are flushed and the agent closes its side of the connection; the agent never waits for the printer to close. Where the printer supports it (configurable per printer), the agent queries its real-time status (DLE EOT) before sending, so "sin papel", "tapa abierta" or "fuera de línea" fail clearly instead of ending as unknown.
 - The print agent logs connectivity loss and recovery (start, end, duration) from day one, so we know how often M2 is actually needed.
 - Money is stored as integers (COP).
 - Everything is stored in UTC and displayed in America/Bogota.
