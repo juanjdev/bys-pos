@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { Delete } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 interface PinKeypadProps {
@@ -53,12 +54,15 @@ export function PinKeypad({ onComplete, disabled, error }: PinKeypadProps) {
               key={index}
               type="button"
               variant="outline"
-              size="icon"
               disabled={disabled}
               onClick={() => press(key)}
               aria-label={key === 'back' ? 'Borrar' : key}
+              // PIN keys are 64px (DESIGN.md), not the shared Button sizes
+              // (44/52/58), which is why this overrides the size classes
+              // directly instead of using the `size` prop.
+              className="h-16 w-16 rounded-md p-0 text-2xl font-semibold tabular-nums"
             >
-              {key === 'back' ? '⌫' : key}
+              {key === 'back' ? <Delete className="h-6 w-6" strokeWidth={1.75} /> : key}
             </Button>
           ),
         )}

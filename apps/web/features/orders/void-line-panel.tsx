@@ -34,10 +34,16 @@ export function VoidLinePanel({ productName, pending, online, onConfirm, onCance
         className="h-12 rounded-lg border border-border bg-background px-4 text-base"
       />
       <div className="flex gap-3">
-        <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
+        <Button type="button" variant="ghost" size="lg" onClick={onCancel} disabled={pending}>
           Cancelar
         </Button>
-        <Button type="button" variant="destructive" disabled={reason.trim() === '' || pending || !online} onClick={() => onConfirm(reason.trim())}>
+        <Button
+          type="button"
+          variant="danger"
+          size="lg"
+          disabled={reason.trim() === '' || pending || !online}
+          onClick={() => onConfirm(reason.trim())}
+        >
           {!online ? 'Esperando conexión…' : pending ? 'Anulando…' : 'Confirmar anulación'}
         </Button>
       </div>

@@ -112,7 +112,7 @@ test('a network drop keeps the draft; once back online, the submit is not duplic
   for (const digit of String(menu.productPrice)) await page.getByRole('button', { name: digit, exact: true }).click();
 
   await context.setOffline(true);
-  await expect(page.getByText('Sin conexión', { exact: false })).toBeVisible();
+  await expect(page.getByText(/^Sin conexión\. El pedido se guarda/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Esperando conexión…', exact: true })).toBeVisible();
 
   // The draft is written to localStorage on every change (features/orders/draft.ts), so it is

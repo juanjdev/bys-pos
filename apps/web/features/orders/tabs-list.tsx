@@ -86,7 +86,7 @@ export function TabsList({ dataSource, cashierSessionId, categories, refreshToke
               {expanded === tab.orderId ? 'Ocultar líneas' : 'Ver líneas'}
             </Button>
             {addingRoundTo === tab.orderId ? null : (
-              <Button type="button" onClick={() => setAddingRoundTo(tab.orderId)}>
+              <Button type="button" size="xl" onClick={() => setAddingRoundTo(tab.orderId)}>
                 Agregar
               </Button>
             )}

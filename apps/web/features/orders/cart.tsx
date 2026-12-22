@@ -40,7 +40,7 @@ export function Cart({ lines, onRemoveLine, onChangeQuantity }: CartProps) {
                 aria-label="Quitar una unidad"
                 onClick={() => onChangeQuantity(line.id, line.quantity - 1)}
               >
-                −
+                {'\u2212'}
               </Button>
               <Button
                 type="button"

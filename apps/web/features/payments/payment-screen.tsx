@@ -122,7 +122,7 @@ export function PaymentScreen({ total, pending, error, online, onConfirm, onCanc
         <Button type="button" variant="ghost" size="lg" onClick={onCancel} disabled={pending}>
           Cancelar
         </Button>
-        <Button type="button" size="lg" className="flex-1" disabled={!readyToConfirm || pending || !online} onClick={confirm}>
+        <Button type="button" size="xl" className="flex-1" disabled={!readyToConfirm || pending || !online} onClick={confirm}>
           {!online ? 'Esperando conexión…' : pending ? 'Enviando…' : 'Confirmar pago'}
         </Button>
       </div>

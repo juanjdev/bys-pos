@@ -119,7 +119,7 @@ export function OrderBuilder({ dataSource, cashierSessionId, categories, online,
         <p className="text-3xl font-semibold" aria-live="polite">
           {tableDigits || '—'}
         </p>
-        <NumericKeypad value={tableDigits} onChange={setTableDigits} maxLength={3} />
+        <NumericKeypad value={tableDigits} onChange={setTableDigits} maxLength={3} tripleZero={false} />
         <div className="flex gap-3">
           <Button type="button" variant="ghost" size="lg" onClick={() => setStep('building')}>
             Cancelar
@@ -200,13 +200,12 @@ export function OrderBuilder({ dataSource, cashierSessionId, categories, online,
         ) : null}
 
         {draft.type === 'takeaway' ? (
-          <Button type="button" size="lg" disabled={draft.lines.length === 0} onClick={() => setStep('payment')}>
+          <Button type="button" size="xl" disabled={draft.lines.length === 0} onClick={() => setStep('payment')}>
             Cobrar ({formatCop(total)})
           </Button>
         ) : (
           <Button
             type="button"
-            size="lg"
             disabled={draft.lines.length === 0 || draft.tableNumber == null || pending || !online}
             onClick={openTab}
           >

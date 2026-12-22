@@ -61,10 +61,10 @@ export function AddRoundPanel({ dataSource, cashierSessionId, orderId, categorie
           </p>
         ) : null}
         <div className="flex gap-3">
-          <Button type="button" variant="ghost" onClick={onCancel} disabled={pending}>
+          <Button type="button" variant="ghost" size="lg" onClick={onCancel} disabled={pending}>
             Cancelar
           </Button>
-          <Button type="button" className="flex-1" disabled={lines.length === 0 || pending || !online} onClick={confirm}>
+          <Button type="button" size="xl" className="flex-1" disabled={lines.length === 0 || pending || !online} onClick={confirm}>
             {!online ? 'Esperando conexión…' : pending ? 'Enviando…' : 'Enviar ronda a cocina'}
           </Button>
         </div>

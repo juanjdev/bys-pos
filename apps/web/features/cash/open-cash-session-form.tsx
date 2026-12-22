@@ -51,7 +51,7 @@ export function OpenCashSessionForm({ dataSource, cashierSessionId, onOpened }: 
           {error}
         </p>
       ) : null}
-      <Button type="button" size="lg" disabled={pending} onClick={open}>
+      <Button type="button" size="xl" disabled={pending} onClick={open}>
         {pending ? 'Abriendo…' : 'Abrir caja'}
       </Button>
     </div>

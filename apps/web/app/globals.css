@@ -1,24 +1,194 @@
 @import 'tailwindcss';
 
+/*
+ * Design tokens from DESIGN.md.
+ * Two layers:
+ *  1. Raw design tokens (brand-900, ink, surface, ...) exposed as Tailwind utilities
+ *     (bg-brand-900, text-ink, border-line, ...) for components that need the exact
+ *     palette name from the design doc.
+ *  2. shadcn/ui semantic tokens (background, foreground, primary, muted, border, ring, ...)
+ *     mapped onto layer 1, so shadcn-style primitives (built on class-variance-authority +
+ *     Radix) pick up the design system automatically.
+ */
 @theme {
-  --color-background: #ffffff;
-  --color-foreground: #1a1a1a;
-  --color-primary: #b91c1c;
+  /* Raw palette --------------------------------------------------------- */
+  --color-brand-900: #0d433c;
+  --color-brand-600: #26644f;
+  --color-brand-50: #e4eeea;
+  --color-mustard-500: #b8951c;
+  --color-mustard-50: #f5edd3;
+  --color-mustard-ink: #5e4b0e;
+  --color-wine-700: #6c1417;
+  --color-wine-50: #f4e4e2;
+  --color-ochre-600: #9c7725;
+  --color-ochre-50: #f1e6d2;
+  /* Icon-on-tint colors, darker than the category's brand color so the product
+     tile icon passes 4.5:1 on its tint (DESIGN.md "every icon color must pass
+     4.5:1 on its tint"): mustard-500 on mustard-50 is 2.44:1 and info-500 on
+     info-50 is 3.65:1, both below threshold, so hamburguesas reuses the
+     existing mustard-ink and bebidas gets a dedicated info-ink. */
+  --color-ochre-ink: #6e5418; /* empanadas tile icon, from the design: 5.77:1 on ochre-50 */
+  --color-info-500: #3f7fa6;
+  --color-info-50: #e2ecf1;
+  --color-info-ink: #2c5974; /* 6.28:1 on info-50 */
+  --color-success-500: #2e8b57;
+  --color-success-50: #e3efe8;
+  --color-ink: #17201e;
+  --color-bg: #f6f4ee;
+  --color-surface: #ffffff;
+  --color-surface-2: #f3f1ea;
+  --color-line: #e6e2d9;
+  --color-line-soft: #efece4;
+  --color-on-dark-muted: #c9dad4;
+  --muted-text: #5b6763; /* secondary text, 4.5:1 on white and on bg; exposed below as muted-foreground */
+
+  /* shadcn/ui semantic tokens, mapped onto the palette above ------------- */
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-ink);
+  --color-card: var(--color-surface);
+  --color-card-foreground: var(--color-ink);
+  --color-popover: var(--color-surface);
+  --color-popover-foreground: var(--color-ink);
+  --color-primary: var(--color-brand-900);
   --color-primary-foreground: #ffffff;
-  --color-muted: #f3f3f3;
-  --color-muted-foreground: #6b6b6b;
-  --color-border: #d9d9d9;
-  --color-destructive: #991b1b;
+  --color-secondary: var(--color-brand-50);
+  --color-secondary-foreground: var(--color-brand-900);
+  --color-muted: var(--color-surface-2);
+  --color-muted-foreground: var(--muted-text);
+  --color-accent: var(--color-mustard-50);
+  --color-accent-foreground: var(--color-mustard-ink);
+  --color-destructive: var(--color-wine-700);
+  --color-destructive-foreground: #ffffff;
+  --color-success: var(--color-success-500);
+  --color-success-foreground: #ffffff;
+  --color-warning: var(--color-mustard-500);
+  --color-warning-foreground: var(--color-mustard-ink);
+  --color-border: var(--color-line);
+  --color-input: var(--color-line);
+  --color-ring: var(--color-brand-600);
+
+  /* Radius: 10 (small keys), 12 (buttons/inputs/chips), 14 (primary buttons),
+     16-18 (cards), 20-24 (big panels, modals), full (pills). */
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 24px;
+
+  /* Type scale (px): 11 (rail labels only), 12, 13, 14, 15 (body/list items),
+     17, 20, 22, 24 (screen titles), 26, 28-30 (totals), 38-40 (payment total). */
+  --text-2xs: 0.6875rem; /* 11 */
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem; /* 12 */
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem; /* 13 */
+  --text-sm--line-height: 1.15rem;
+  --text-base: 0.875rem; /* 14 */
+  --text-base--line-height: 1.3rem;
+  --text-md: 0.9375rem; /* 15, body and list items */
+  --text-md--line-height: 1.4rem;
+  --text-lg: 1.0625rem; /* 17 */
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.25rem; /* 20 */
+  --text-xl--line-height: 1.6rem;
+  --text-2xl: 1.375rem; /* 22 */
+  --text-2xl--line-height: 1.7rem;
+  --text-3xl: 1.5rem; /* 24, screen titles */
+  --text-3xl--line-height: 1.85rem;
+  --text-4xl: 1.625rem; /* 26 */
+  --text-4xl--line-height: 1.95rem;
+  --text-5xl: 1.8125rem; /* 29, totals 28-30 */
+  --text-5xl--line-height: 2.1rem;
+  --text-6xl: 2.4375rem; /* 39, payment total 38-40 */
+  --text-6xl--line-height: 2.6rem;
+
+  /* Titles use letter-spacing -0.02em. */
+  --tracking-title: -0.02em;
+
+  --font-sans: var(--font-plus-jakarta-sans), ui-sans-serif, system-ui, sans-serif;
+
+  /* Shadows: anti-slop rule says no shadows on cards, only on modals and the
+     selected segment of a segmented control. */
+  --shadow-selected: 0 1px 2px rgba(23, 32, 30, 0.08);
+  --shadow-modal: 0 24px 60px -16px rgba(13, 67, 60, 0.32);
+
+  /* Motion: 120-220ms, ease-out in / ease-in out (see DESIGN.md "Motion"). */
+  --animate-panel-in: panel-in 200ms ease-out;
+  --animate-panel-out: panel-out 150ms ease-in;
+  --animate-number-pop: number-pop 180ms ease-out;
+  --animate-fade-in: fade-in 150ms ease-out;
+  --animate-fade-out: fade-out 120ms ease-in;
+
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes panel-out {
+    from {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  @keyframes number-pop {
+    0% {
+      opacity: 0.55;
+      transform: translateY(2px) scale(0.98);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes fade-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
 }
 
 body {
   background: var(--color-background);
   color: var(--color-foreground);
-  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
 /* Touch-first: no hover-only affordances, large tap targets everywhere. */
 button,
 [role='button'] {
   touch-action: manipulation;
+}
+
+/* Respect the user's motion preference everywhere: every transition and
+   animation in the app collapses to an instant state change. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
