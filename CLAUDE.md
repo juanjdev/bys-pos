@@ -100,6 +100,7 @@ Target: USD 0/month until go-live, apart from the domain.
 ## Environments
 
 - Development (steps 1-9) runs fully local: Supabase through the CLI on Docker, and a fake TCP printer for printing. No cloud accounts are needed to develop.
+- `supabase/seed.sql` is local-only test data (a location, station/admin/agent users with local passwords, two cashiers with known PINs, a sample menu). The CLI applies it only on the local stack; it is never pushed to staging or production, and its credentials are never used anywhere else. `pnpm --filter @bys/print-agent fake-printers` runs two local fake printers (kitchen 9101, cashier 9102) that print tickets to the terminal.
 - Staging: once the cashier flow works locally (around step 6), a Supabase cloud project and a Vercel Hobby project get a test deploy. The goal is to catch what doesn't show up locally (env vars, Realtime in production, the print agent connecting from another network) and to test on the real SAT as soon as it arrives.
 - Production: step 10 only. Production environment, backups bucket, domain, SAT packaging and the paid plan decision.
 
