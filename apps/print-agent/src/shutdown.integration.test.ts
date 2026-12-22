@@ -112,9 +112,15 @@ describe('graceful shutdown', () => {
     child.kill('SIGINT');
     const second = await insertJob(f.locationId, 'kitchen');
 
-    const { code } = await waitForExit(child, 8000);
+    // stop() runs two sequential fallback waits (in-flight network calls, then the queue
+    // drain), each bounded at 5s, so its own worst case is already 10s before the report
+    // call, flush, and teardown are even counted. Budget well past that worst case instead
+    // of a figure close to or below it, so load on the shared local Supabase (every workspace's
+    // suite hitting it in parallel) cannot make this flaky without stop() actually hanging.
+    const shutdownBudgetMs = 20_000;
+    const { code } = await waitForExit(child, shutdownBudgetMs);
     expect(code).toBe(0);
-    expect(Date.now() - killedAt).toBeLessThan(8000);
+    expect(Date.now() - killedAt).toBeLessThan(shutdownBudgetMs);
 
     const row = await jobRow(jobId);
     expect(row.status).not.toBe('printing');
@@ -122,7 +128,7 @@ describe('graceful shutdown', () => {
 
     const secondRow = await jobRow(second);
     expect(secondRow.status).toBe('pending');
-  });
+  }, 40_000);
 
   it('on SIGTERM, flushes the connectivity log before exiting, even mid-outage', async () => {
     const f = await fixture.createLocation();
@@ -176,11 +182,14 @@ describe('graceful shutdown', () => {
     const killedAt = Date.now();
     child.kill('SIGTERM');
 
-    const { code } = await waitForExit(child, 8000);
+    // Same pattern as the SIGINT test above: give stop()'s two sequential 5s fallback
+    // waits real margin instead of a budget close to their 10s combined worst case.
+    const shutdownBudgetMs = 20_000;
+    const { code } = await waitForExit(child, shutdownBudgetMs);
     expect(code).toBe(0);
-    expect(Date.now() - killedAt).toBeLessThan(8000);
+    expect(Date.now() - killedAt).toBeLessThan(shutdownBudgetMs);
 
     const afterExit = await readConnectivityState(stateDir);
     expect(afterExit).toEqual({ openSince: offline.openSince, pending: [] });
-  });
+  }, 40_000);
 });
