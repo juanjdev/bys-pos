@@ -9,3 +9,4 @@ coverage/
 .atl/
 !.env.example
 state/
+next-env.d.ts

@@ -1,0 +1,11 @@
+import type { NextConfig } from 'next';
+
+// Kept portable on purpose: no Vercel-only features (KV, Blob, Edge Config, Cron, @vercel/* SDKs),
+// so the app can move to another host at step 10 without code changes.
+const nextConfig: NextConfig = {
+  // Lets the Playwright dev server (apps/web/playwright.config.ts) connect over 127.0.0.1
+  // without the dev-only cross-origin warning; has no effect in production.
+  allowedDevOrigins: ['127.0.0.1', 'localhost'],
+};
+
+export default nextConfig;
