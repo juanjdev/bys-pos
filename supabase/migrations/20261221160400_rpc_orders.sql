@@ -338,11 +338,7 @@ begin
 
   -- Handing cash back opens the drawer, recorded as a drawer opening tied to this void.
   if exists (select 1 from public.payment_voids where order_event_id = v_event_id and method = 'cash') then
-    insert into public.drawer_openings (id, location_id, cash_session_id, reason, order_event_id, created_by_user, cashier_id)
-    values (gen_random_uuid(), v_actor.location_id, v_cash_session_id, v_reason, v_event_id,
-            v_actor.user_id, v_actor.cashier_id);
-    perform app.enqueue_print(v_actor.location_id, 'cashier', v_order.id,
-                              jsonb_build_object('kind', 'drawer_kick', 'createdAt', app.iso(now())));
+    perform app.open_drawer(v_actor, 'refund', v_reason, v_cash_session_id, p_order_event_id => v_event_id);
   end if;
 
   select jsonb_agg(jsonb_build_object('roundNo', r.round_no, 'lines', r.lines) order by r.round_no)

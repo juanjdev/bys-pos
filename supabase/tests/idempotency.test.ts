@@ -123,13 +123,22 @@ describe('ids reused for something else', () => {
 
   it('records a drawer opening once and rejects the same id with a different reason', async () => {
     const id = newId();
-    await concurrently('record_drawer_opening', { p_id: id, p_cashier_session_id: f.adminSession, p_reason: 'Cambio' });
+    const movementId = newId();
+    await concurrently('record_drawer_opening', {
+      p_id: id,
+      p_cashier_session_id: f.cashierSession,
+      p_reason: 'Cambio/sencillo',
+      p_amount: 10000,
+      p_direction: 'in',
+      p_movement_id: movementId,
+    });
 
     expect(await count('drawer_openings', 'id', id)).toBe(1);
+    expect(await count('cash_movements', 'id', movementId)).toBe(1);
     await expectRpcError(
       f.station,
       'record_drawer_opening',
-      { p_id: id, p_cashier_session_id: f.adminSession, p_reason: 'Otra cosa' },
+      { p_id: id, p_cashier_session_id: f.cashierSession, p_reason: 'Otro' },
       'duplicate_id',
     );
   });

@@ -297,6 +297,33 @@ as $$
   values (p_location_id, p_printer, p_order_id, p_payload);
 $$;
 
+-- Every automatic drawer opening is recorded and tied to the record that needed the cash drawer.
+create function app.open_drawer(
+  p_actor app.actor,
+  p_kind text,
+  p_reason text,
+  p_cash_session_id uuid,
+  p_order_event_id uuid default null,
+  p_cash_movement_id uuid default null,
+  p_id uuid default gen_random_uuid(),
+  p_note text default null
+) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.drawer_openings (id, location_id, cash_session_id, kind, reason, note, order_event_id, cash_movement_id,
+                                      created_by_user, cashier_id)
+  values (p_id, p_actor.location_id, p_cash_session_id, p_kind, p_reason, p_note, p_order_event_id, p_cash_movement_id,
+          p_actor.user_id, p_actor.cashier_id);
+
+  perform app.enqueue_print(p_actor.location_id, 'cashier',
+                            (select order_id from public.order_events where id = p_order_event_id),
+                            jsonb_build_object('kind', 'drawer_kick', 'createdAt', app.iso(now())));
+end;
+$$;
+
 create function app.enqueue_kitchen_round(p_round_id uuid) returns void
 language sql
 security definer

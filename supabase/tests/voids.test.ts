@@ -93,11 +93,16 @@ describe('order void', () => {
     await call(f.station, 'void_order', voidOrder(f, cash.orderId, f.cashierSession, 'Pedido equivocado', voidId));
     await call(f.station, 'void_order', voidOrder(f, card.orderId, f.cashierSession));
 
-    const openings = await service.from('drawer_openings').select('order_event_id, reason').eq('location_id', f.locationId);
-    expect(openings.data).toEqual([{ order_event_id: voidId, reason: 'Pedido equivocado' }]);
-    const kicks = (await printJobs(f.locationId)).filter((j) => j.payload.kind === 'drawer_kick');
+    const openings = await service
+      .from('drawer_openings')
+      .select('kind, order_event_id, reason')
+      .eq('location_id', f.locationId)
+      .eq('kind', 'refund');
+    expect(openings.data).toEqual([{ kind: 'refund', order_event_id: voidId, reason: 'Pedido equivocado' }]);
+    const kicks = (await printJobs(f.locationId, cash.orderId)).filter((j) => j.payload.kind === 'drawer_kick');
     expect(kicks).toHaveLength(1);
     expect(kicks[0]?.printer).toBe('cashier');
+    expect((await printJobs(f.locationId, card.orderId)).filter((j) => j.payload.kind === 'drawer_kick')).toEqual([]);
   });
 
   it('is idempotent', async () => {

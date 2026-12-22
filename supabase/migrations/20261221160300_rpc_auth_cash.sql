@@ -125,6 +125,7 @@ begin
 
   insert into public.cash_sessions (id, location_id, opening_amount, created_by_user, cashier_id)
   values (p_id, v_actor.location_id, p_opening_amount, v_actor.user_id, v_actor.cashier_id);
+  perform app.open_drawer(v_actor, 'session_open', 'Apertura de caja', p_id);
   return p_id;
 exception
   when unique_violation then
@@ -162,10 +163,41 @@ begin
   insert into public.cash_movements (id, location_id, cash_session_id, direction, amount, reason, note, created_by_user, cashier_id)
   values (p_id, v_actor.location_id, v_cash_session_id, p_direction, p_amount, p_reason, nullif(trim(p_note), ''),
           v_actor.user_id, v_actor.cashier_id);
+  perform app.open_drawer(v_actor, 'cash_movement', p_reason, v_cash_session_id, p_cash_movement_id => p_id);
   return p_id;
 exception
   when unique_violation then
     raise exception 'duplicate_id';
+end;
+$$;
+
+-- The cashier starts counting for the close: the drawer opens so the cash can be counted.
+create function public.start_cash_count(p_id uuid, p_cashier_session_id uuid) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor app.actor := app.require_actor(p_cashier_session_id);
+  v_cash_session_id uuid;
+begin
+  perform app.lock_cash(v_actor.location_id);
+
+  if exists (select 1 from public.drawer_openings where id = p_id) then
+    if exists (select 1 from public.drawer_openings
+                where id = p_id and location_id = v_actor.location_id and kind = 'session_count') then
+      return p_id;
+    end if;
+    raise exception 'duplicate_id';
+  end if;
+
+  v_cash_session_id := app.open_cash_session_id(v_actor.location_id);
+  if v_cash_session_id is null then
+    raise exception 'no_open_cash_session';
+  end if;
+
+  perform app.open_drawer(v_actor, 'session_count', 'Conteo de cierre', v_cash_session_id, p_id => p_id);
+  return p_id;
 end;
 $$;
 
@@ -198,6 +230,7 @@ declare
   v_expected integer;
   v_voids jsonb;
   v_open_tabs integer;
+  v_openings jsonb;
 begin
   select * into v_session from public.cash_sessions where id = p_cash_session_id;
 
@@ -231,6 +264,20 @@ begin
     join public.orders o on o.id = e.order_id
    where e.kind = 'voided' and e.cash_session_id = p_cash_session_id;
 
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'kind', d.kind,
+           'reason', d.reason,
+           'note', d.note,
+           'user', app.actor_label(d.cashier_id, d.created_by_user),
+           'amount', m.amount,
+           'direction', m.direction,
+           'createdAt', app.iso(d.created_at))
+         order by d.created_at, d.id), '[]'::jsonb)
+    into v_openings
+    from public.drawer_openings d
+    left join public.cash_movements m on m.id = d.cash_movement_id
+   where d.cash_session_id = p_cash_session_id;
+
   select count(*) into v_open_tabs
     from public.orders o
    where o.location_id = v_session.location_id
@@ -250,6 +297,7 @@ begin
     'countedAmount', p_counted_amount,
     'difference', p_counted_amount - v_expected,
     'voids', v_voids,
+    'drawerOpenings', v_openings,
     'openTabs', v_open_tabs);
 end;
 $$;
@@ -322,32 +370,77 @@ begin
 end;
 $$;
 
-create function public.record_drawer_opening(p_id uuid, p_cashier_session_id uuid, p_reason text) returns uuid
+-- The cashier's "Abrir cajón" while a cash session is open. Reasons that move money record a
+-- linked cash movement so the close still reconciles; the presets mirror drawerOpeningReasons in packages/core.
+create function public.record_drawer_opening(
+  p_id uuid,
+  p_cashier_session_id uuid,
+  p_reason text,
+  p_note text default null,
+  p_amount integer default null,
+  p_direction text default null,
+  p_movement_id uuid default null
+) returns uuid
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
   v_actor app.actor := app.require_actor(p_cashier_session_id);
+  v_cash_session_id uuid;
+  v_moves_money boolean;
+  v_note text := nullif(trim(p_note), '');
 begin
-  if not v_actor.is_admin then
-    raise exception 'admin_required';
-  end if;
+  perform app.lock_cash(v_actor.location_id);
 
-  insert into public.drawer_openings (id, location_id, cash_session_id, reason, created_by_user, cashier_id)
-  values (p_id, v_actor.location_id, app.open_cash_session_id(v_actor.location_id), p_reason, v_actor.user_id, v_actor.cashier_id)
-  on conflict (id) do nothing;
-
-  if not found then
+  if exists (select 1 from public.drawer_openings where id = p_id) then
     if exists (select 1 from public.drawer_openings
-                where id = p_id and location_id = v_actor.location_id and reason = p_reason and order_event_id is null) then
+                where id = p_id and location_id = v_actor.location_id and reason = p_reason
+                  and kind in ('manual', 'cash_movement')) then
       return p_id;
     end if;
     raise exception 'duplicate_id';
   end if;
 
-  perform app.enqueue_print(v_actor.location_id, 'cashier', null,
-                            jsonb_build_object('kind', 'drawer_kick', 'createdAt', app.iso(now())));
+  v_cash_session_id := app.open_cash_session_id(v_actor.location_id);
+  if v_cash_session_id is null then
+    raise exception 'no_open_cash_session';
+  end if;
+
+  v_moves_money := case p_reason
+    when 'Pago a proveedor' then true
+    when 'Compra' then true
+    when 'Cambio/sencillo' then true
+    when 'Emergencia' then false
+    when 'Otro' then false
+  end;
+  if v_moves_money is null then
+    raise exception 'invalid_reason';
+  end if;
+
+  if not v_moves_money then
+    if p_amount is not null or p_movement_id is not null then
+      raise exception 'amount_not_allowed';
+    end if;
+    perform app.open_drawer(v_actor, 'manual', p_reason, v_cash_session_id, p_id => p_id, p_note => v_note);
+    return p_id;
+  end if;
+
+  if p_amount is null or p_amount <= 0 or p_movement_id is null then
+    raise exception 'amount_required';
+  end if;
+  if p_direction is null or p_direction not in ('in', 'out') or (p_reason <> 'Cambio/sencillo' and p_direction <> 'out') then
+    raise exception 'invalid_direction';
+  end if;
+
+  insert into public.cash_movements (id, location_id, cash_session_id, direction, amount, reason, note, created_by_user, cashier_id)
+  values (p_movement_id, v_actor.location_id, v_cash_session_id, p_direction, p_amount, p_reason, v_note,
+          v_actor.user_id, v_actor.cashier_id);
+  perform app.open_drawer(v_actor, 'cash_movement', p_reason, v_cash_session_id,
+                          p_cash_movement_id => p_movement_id, p_id => p_id, p_note => v_note);
   return p_id;
+exception
+  when unique_violation then
+    raise exception 'duplicate_id';
 end;
 $$;

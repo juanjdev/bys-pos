@@ -107,22 +107,6 @@ describe('cash session and close', () => {
     expect(after.data?.summary).toEqual(summary);
   });
 
-  it('lets only an admin open the drawer without a sale', async () => {
-    const f = await createLocation();
-    await expectRpcError(
-      f.station,
-      'record_drawer_opening',
-      { p_id: newId(), p_cashier_session_id: f.cashierSession, p_reason: 'Cambio' },
-      'admin_required',
-    );
-
-    await call(f.station, 'record_drawer_opening', { p_id: newId(), p_cashier_session_id: f.adminSession, p_reason: 'Cambio' });
-
-    const openings = await service.from('drawer_openings').select('reason').eq('location_id', f.locationId);
-    expect(openings.data).toEqual([{ reason: 'Cambio' }]);
-    const jobs = await printJobs(f.locationId);
-    expect(jobs.map((j) => [j.printer, j.payload.kind])).toEqual([['cashier', 'drawer_kick']]);
-  });
 });
 
 describe('cash lock', () => {
@@ -146,5 +130,181 @@ describe('cash lock', () => {
       expect(Date.now() - started).toBeGreaterThan(1000);
       await held;
     }
+  });
+});
+
+describe('drawer opens for cash access', () => {
+  async function openings(locationId: string) {
+    const { data } = await service
+      .from('drawer_openings')
+      .select('kind, cash_session_id, cash_movement_id, reason')
+      .eq('location_id', locationId)
+      .order('created_at');
+    return data ?? [];
+  }
+
+  async function kicks(locationId: string) {
+    return (await printJobs(locationId)).filter((j) => j.printer === 'cashier' && j.payload.kind === 'drawer_kick');
+  }
+
+  it('opens when a cash session is opened, once per session', async () => {
+    const f = await createLocation();
+    const sessionId = newId();
+    const args = { p_id: sessionId, p_cashier_session_id: f.cashierSession, p_opening_amount: 50000 };
+
+    await call(f.station, 'open_cash_session', args);
+    await call(f.station, 'open_cash_session', args);
+
+    expect(await openings(f.locationId)).toEqual([
+      { kind: 'session_open', cash_session_id: sessionId, cash_movement_id: null, reason: 'Apertura de caja' },
+    ]);
+    expect(await kicks(f.locationId)).toHaveLength(1);
+  });
+
+  it('opens for every cash movement, linked to it', async () => {
+    const f = await createLocation();
+    const sessionId = await openCash(f);
+    const cashIn = newId();
+    const cashOut = newId();
+
+    for (const [id, direction, reason] of [
+      [cashIn, 'in', 'Base adicional'],
+      [cashOut, 'out', 'Pago a proveedor'],
+      [cashOut, 'out', 'Pago a proveedor'],
+    ] as const) {
+      await call(f.station, 'record_cash_movement', {
+        p_id: id,
+        p_cashier_session_id: f.cashierSession,
+        p_direction: direction,
+        p_amount: 10000,
+        p_reason: reason,
+      });
+    }
+
+    const movementOpenings = (await openings(f.locationId)).filter((o) => o.kind === 'cash_movement');
+    expect(movementOpenings).toEqual([
+      { kind: 'cash_movement', cash_session_id: sessionId, cash_movement_id: cashIn, reason: 'Base adicional' },
+      { kind: 'cash_movement', cash_session_id: sessionId, cash_movement_id: cashOut, reason: 'Pago a proveedor' },
+    ]);
+    expect(await kicks(f.locationId)).toHaveLength(3);
+  });
+
+  it('opens when the cashier starts counting for the close', async () => {
+    const f = await createLocation();
+    await expectRpcError(f.station, 'start_cash_count', { p_id: newId(), p_cashier_session_id: f.cashierSession }, 'no_open_cash_session');
+
+    const sessionId = await openCash(f);
+    const countId = newId();
+    await call(f.station, 'start_cash_count', { p_id: countId, p_cashier_session_id: f.cashierSession });
+    await call(f.station, 'start_cash_count', { p_id: countId, p_cashier_session_id: f.cashierSession });
+
+    const counts = (await openings(f.locationId)).filter((o) => o.kind === 'session_count');
+    expect(counts).toEqual([{ kind: 'session_count', cash_session_id: sessionId, cash_movement_id: null, reason: 'Conteo de cierre' }]);
+    expect(await kicks(f.locationId)).toHaveLength(2);
+  });
+
+  it('lets a cashier open it for a reason that moves no money', async () => {
+    const f = await createLocation();
+    const sessionId = await openCash(f);
+
+    await call(f.station, 'record_drawer_opening', {
+      p_id: newId(),
+      p_cashier_session_id: f.cashierSession,
+      p_reason: 'Emergencia',
+      p_note: 'Se trabó el cajón',
+    });
+
+    expect((await openings(f.locationId)).filter((o) => o.kind === 'manual')).toEqual([
+      { kind: 'manual', cash_session_id: sessionId, cash_movement_id: null, reason: 'Emergencia' },
+    ]);
+    expect(await kicks(f.locationId)).toHaveLength(2);
+    const movements = await service.from('cash_movements').select('id').eq('location_id', f.locationId);
+    expect(movements.data).toEqual([]);
+  });
+
+  it('records a linked cash movement for reasons that move money, so the close reconciles', async () => {
+    const f = await createLocation();
+    await openCash(f, 100000);
+    const supplier = newId();
+    const change = newId();
+
+    await call(f.station, 'record_drawer_opening', {
+      p_id: newId(),
+      p_cashier_session_id: f.cashierSession,
+      p_reason: 'Pago a proveedor',
+      p_amount: 30000,
+      p_direction: 'out',
+      p_movement_id: supplier,
+    });
+    await call(f.station, 'record_drawer_opening', {
+      p_id: newId(),
+      p_cashier_session_id: f.adminSession,
+      p_reason: 'Cambio/sencillo',
+      p_amount: 20000,
+      p_direction: 'in',
+      p_movement_id: change,
+    });
+
+    const linked = (await openings(f.locationId)).filter((o) => o.kind === 'cash_movement');
+    expect(linked.map((o) => [o.cash_movement_id, o.reason])).toEqual([
+      [supplier, 'Pago a proveedor'],
+      [change, 'Cambio/sencillo'],
+    ]);
+    const movements = await service.from('cash_movements').select('id, direction, amount, reason').eq('location_id', f.locationId).order('created_at');
+    expect(movements.data).toEqual([
+      { id: supplier, direction: 'out', amount: 30000, reason: 'Pago a proveedor' },
+      { id: change, direction: 'in', amount: 20000, reason: 'Cambio/sencillo' },
+    ]);
+
+    const summary = await closeCash(f, 90000);
+    expect(summary).toMatchObject({ cashIn: 20000, cashOut: 30000, expectedCash: 90000, difference: 0 });
+  });
+
+  it('summarizes every drawer opening of the session in the close', async () => {
+    const f = await createLocation();
+    await openCash(f);
+    await call(f.station, 'record_drawer_opening', {
+      p_id: newId(),
+      p_cashier_session_id: f.cashierSession,
+      p_reason: 'Compra',
+      p_note: 'Bolsas',
+      p_amount: 8000,
+      p_direction: 'out',
+      p_movement_id: newId(),
+    });
+    await call(f.station, 'record_drawer_opening', { p_id: newId(), p_cashier_session_id: f.adminSession, p_reason: 'Otro' });
+    await call(f.station, 'start_cash_count', { p_id: newId(), p_cashier_session_id: f.cashierSession });
+
+    const summary = await closeCash(f, 92000);
+
+    expect(summary.drawerOpenings).toMatchObject([
+      { kind: 'session_open', reason: 'Apertura de caja', user: 'Marta', amount: null, direction: null, note: null },
+      { kind: 'cash_movement', reason: 'Compra', user: 'Marta', amount: 8000, direction: 'out', note: 'Bolsas' },
+      { kind: 'manual', reason: 'Otro', user: 'Don Luis', amount: null, direction: null, note: null },
+      { kind: 'session_count', reason: 'Conteo de cierre', user: 'Marta', amount: null, direction: null, note: null },
+    ]);
+  });
+
+  it('validates the reason, the amount and the direction', async () => {
+    const f = await createLocation();
+    const open = (args: Record<string, unknown>) => ({ p_id: newId(), p_cashier_session_id: f.cashierSession, ...args });
+
+    await expectRpcError(f.station, 'record_drawer_opening', open({ p_reason: 'Emergencia' }), 'no_open_cash_session');
+    await openCash(f);
+    await expectRpcError(f.station, 'record_drawer_opening', open({ p_reason: 'Porque sí' }), 'invalid_reason');
+    await expectRpcError(f.station, 'record_drawer_opening', open({ p_reason: 'Compra' }), 'amount_required');
+    await expectRpcError(
+      f.station,
+      'record_drawer_opening',
+      open({ p_reason: 'Compra', p_amount: 5000, p_direction: 'in', p_movement_id: newId() }),
+      'invalid_direction',
+    );
+    await expectRpcError(
+      f.station,
+      'record_drawer_opening',
+      open({ p_reason: 'Emergencia', p_amount: 5000, p_direction: 'out', p_movement_id: newId() }),
+      'amount_not_allowed',
+    );
+    await expectRpcError(f.owner, 'record_drawer_opening', open({ p_reason: 'Emergencia' }), 'not_allowed');
   });
 });

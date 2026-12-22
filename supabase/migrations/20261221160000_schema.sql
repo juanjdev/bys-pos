@@ -194,12 +194,21 @@ create table public.drawer_openings (
   id uuid primary key,
   location_id uuid not null references public.locations (id),
   cash_session_id uuid references public.cash_sessions (id),
+  kind text not null default 'manual'
+    check (kind in ('manual', 'refund', 'cash_movement', 'session_open', 'session_count')),
   reason text not null check (length(trim(reason)) > 0),
+  note text,
   order_event_id uuid unique references public.order_events (id),
+  cash_movement_id uuid unique references public.cash_movements (id),
   created_by_user uuid not null,
   cashier_id uuid references public.cashiers (id),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  check ((kind = 'refund') = (order_event_id is not null)),
+  check ((kind = 'cash_movement') = (cash_movement_id is not null)),
+  check (kind not in ('cash_movement', 'session_open', 'session_count') or cash_session_id is not null)
 );
+
+create unique index drawer_openings_one_per_session_open on public.drawer_openings (cash_session_id) where kind = 'session_open';
 
 create table public.order_rounds (
   id uuid primary key,
