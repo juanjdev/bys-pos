@@ -10,3 +10,4 @@ coverage/
 !.env.example
 state/
 next-env.d.ts
+docs/design/review/

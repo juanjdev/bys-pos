@@ -7,9 +7,10 @@ Buenas y Santas is a small fast-food restaurant (comidas rápidas) in Colombia r
 I'm building it myself as a side project instead of buying an off-the-shelf POS (Siigo, Loggro, Alegra, etc.). The reason is fit: the software should match how my parents actually run the business, not the other way around. The trade-off is that I am also the support team, so reliability and simplicity matter more than features.
 
 Users:
-- Cashier: takes orders, manages open tabs per table, sees the kitchen queue, charges, closes the cash session.
+- Cajero (every employee): takes orders, manages open tabs per table, sees the kitchen queue, charges, opens the drawer, closes the cash session.
 - Kitchen: receives printed tickets. No screen in M1.
-- My dad (owner/admin): manages the business from the restaurant or from home through the same web app. He is not technical.
+- Administrador (the owners and family: my parents, my sister and me): full access, from the restaurant or from anywhere through the same web app, and can also take orders at the SAT. Not necessarily technical.
+- Roles, not people: the UI never names family relationships. Several people can hold each role (administrador, cajero); names come from the users table. Product details live in `PRODUCT.md`.
 
 UI language is Spanish (es-CO). Currency is COP, with no decimals.
 
@@ -83,6 +84,7 @@ When in doubt, cut scope. A boring, reliable system the restaurant uses daily be
 ## Stack (locked)
 
 - Next.js (App Router, TypeScript), Tailwind CSS + shadcn/ui. One app for the cashier and the admin.
+- UI source of truth: `DESIGN.md` at the repo root (tokens, components, screens, motion and the "not allowed" list), with the screen exports in `docs/design/screens/` (PNG = visual target, HTML = exact values) and the logos in `apps/web/public/brand/`. Follow it strictly; when the PNGs and DESIGN.md disagree, ask. Every screen is checked with Playwright screenshots at 1366x768 and 1024x768 against its PNG, with no truncated text at either size.
 - Supabase: Postgres, Auth, Realtime. Writes go through Postgres functions (RPCs) that validate input.
 - Print agent: small Node 26 service on the SAT. Subscribes to print jobs via Supabase Realtime (with polling after reconnecting), sends ESC/POS over TCP 9100, reports job status and a heartbeat.
 - pnpm workspaces, Vitest, zod, Supabase CLI (local stack on Docker).
