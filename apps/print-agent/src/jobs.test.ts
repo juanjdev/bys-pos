@@ -14,9 +14,24 @@ const payload = {
   lines: [{ quantity: 1, productName: 'Salchipapa', modifiers: [] }],
 };
 const job = { id: 'job-1', printer: 'kitchen' as const, payload, reprint: false };
+// Large enough that a printer resetting right after its first chunk reliably errors our
+// write before it can finish flushing, instead of racing it.
+const bigPayload = { ...payload, lines: [{ quantity: 1, productName: 'X'.repeat(3_000_000), modifiers: [] }] };
+const bigJob = { ...job, payload: bigPayload };
 const address = { host: '127.0.0.1', port: 9100 };
-const refused: SendResult = { ok: false, written: false, bytesWritten: 0, error: 'ECONNREFUSED' };
-const dropped: SendResult = { ok: false, written: true, bytesWritten: 120, error: 'ECONNRESET' };
+
+async function waitForBytes(getBytes: () => Uint8Array, expectedLength: number): Promise<Uint8Array> {
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const bytes = getBytes();
+    if (bytes.length >= expectedLength) return bytes;
+    if (Date.now() > deadline) return bytes;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+const refused: SendResult = { ok: false, written: false, bytesWritten: 0, error: 'ECONNREFUSED', retryable: true };
+const dropped: SendResult = { ok: false, written: true, bytesWritten: 120, error: 'ECONNRESET', retryable: false };
+const paperOut: SendResult = { ok: false, written: false, bytesWritten: 0, error: 'paper_out', retryable: false };
 const printed: SendResult = { ok: true, bytesWritten: 120 };
 
 function deps(results: SendResult[], overrides: Partial<PrintJobDeps> = {}) {
@@ -70,6 +85,30 @@ describe('runPrintJob', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ends as failed immediately on a non-retryable failure before any write, such as a printer status check', async () => {
+    const { all, send, sleep } = deps([paperOut, printed]);
+
+    expect(await runPrintJob(job, all)).toEqual({ outcome: 'failed', attempts: 1, error: 'paper_out' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('passes each printer statusCheck setting through to send', async () => {
+    const kitchen = { ...address, statusCheck: true };
+    const { all, send } = deps([printed], { printers: { kitchen, cashier: address } });
+
+    await runPrintJob(job, all);
+
+    expect(send).toHaveBeenCalledWith(kitchen, expect.anything(), { statusCheck: true });
+  });
+
+  it('reports statusVerified and paperNearEnd when the send result carries them', async () => {
+    const verified: SendResult = { ok: true, bytesWritten: 120, statusVerified: true, paperNearEnd: true };
+    const { all } = deps([verified]);
+
+    expect(await runPrintJob(job, all)).toEqual({ outcome: 'printed', attempts: 1, statusVerified: true, paperNearEnd: true });
+  });
+
   it('fails without sending when the payload is invalid', async () => {
     const { all, send } = deps([printed]);
 
@@ -99,7 +138,8 @@ describe('runPrintJob', () => {
       const result = await runPrintJob(job, real);
 
       expect(result.outcome).toBe('printed');
-      expect(decodeText(printer.bytes(), 'cp858')).toContain('1 x Salchipapa');
+      const bytes = await waitForBytes(printer.bytes, 1);
+      expect(decodeText(bytes, 'cp858')).toContain('1 x Salchipapa');
     });
 
     it('marks the job unknown, without retrying or crashing, when the printer dies after the write', async () => {
@@ -107,7 +147,7 @@ describe('runPrintJob', () => {
       const { all, sleep } = deps([], { printers: { kitchen: printer.address, cashier: printer.address } });
       const { send: _ignored, ...real } = all;
 
-      const result = await runPrintJob(job, real);
+      const result = await runPrintJob(bigJob, real);
 
       expect(result).toMatchObject({ outcome: 'unknown', attempts: 1 });
       expect(printer.connections()).toBe(1);

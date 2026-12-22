@@ -1,16 +1,50 @@
 import net from 'node:net';
+import type { StatusQueryNumber } from './printer-status.ts';
 
-export type FakePrinterMode = 'normal' | 'drop-after-data' | 'hang';
+export type FakePrinterMode = 'normal' | 'drop-after-data' | 'hang' | 'silent';
 
-// A stand-in for a network thermal printer on port 9100: it records every byte it receives.
-export async function startFakePrinter(mode: FakePrinterMode = 'normal') {
+export interface FakePrinterOptions {
+  mode?: FakePrinterMode;
+  // A configured byte answers that DLE EOT query; an absent one stays silent (the client times out).
+  statusBytes?: Partial<Record<StatusQueryNumber, number>>;
+}
+
+function statusQueryNumber(chunk: Buffer): StatusQueryNumber | null {
+  if (chunk.length !== 3 || chunk[0] !== 0x10 || chunk[1] !== 0x04) return null;
+  const n = chunk[2];
+  return n === 1 || n === 2 || n === 4 ? n : null;
+}
+
+// A stand-in for a network thermal printer on port 9100: it records every byte it receives
+// and, when configured, answers DLE EOT real-time status queries.
+export async function startFakePrinter(modeOrOptions: FakePrinterMode | FakePrinterOptions = 'normal') {
+  const options: FakePrinterOptions = typeof modeOrOptions === 'string' ? { mode: modeOrOptions } : modeOrOptions;
+  const mode = options.mode ?? 'normal';
   const received: Buffer[] = [];
   const sockets = new Set<net.Socket>();
+  let connectionCount = 0;
+  let ticketCount = 0;
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    connectionCount += 1;
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
+
+    // Never reads: TCP backpressure builds up and the client's write never flushes.
+    if (mode === 'hang') return;
+
+    let receivedTicket = false;
     socket.on('data', (chunk: Buffer) => {
+      const n = statusQueryNumber(chunk);
+      if (n !== null) {
+        const byte = options.statusBytes?.[n];
+        if (byte !== undefined) socket.write(Buffer.from([byte]));
+        return;
+      }
+      if (!receivedTicket) {
+        receivedTicket = true;
+        ticketCount += 1;
+      }
       received.push(chunk);
       if (mode === 'drop-after-data') socket.resetAndDestroy();
     });
@@ -25,7 +59,8 @@ export async function startFakePrinter(mode: FakePrinterMode = 'normal') {
   return {
     address: { host: '127.0.0.1', port },
     bytes: () => new Uint8Array(Buffer.concat(received)),
-    connections: () => received.length,
+    connections: () => connectionCount,
+    tickets: () => ticketCount,
     close: async () => {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
