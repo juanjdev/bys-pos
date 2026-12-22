@@ -23,11 +23,10 @@ describe('print jobs', () => {
     expect(won[0]?.data).toMatchObject({ status: 'printing', attempts: 1 });
   });
 
-  it('puts a retry back in the queue and keeps unknown jobs out of it', async () => {
-    await call(f.agent, 'report_print_job', { p_job_id: jobId, p_outcome: 'retry', p_error: 'ECONNREFUSED' });
-    expect((await printJobs(f.locationId)).find((j) => j.id === jobId)?.status).toBe('pending');
+  it('accepts only printed, failed or unknown, and keeps unknown jobs out of the queue', async () => {
+    await expectRpcError(f.agent, 'report_print_job', { p_job_id: jobId, p_outcome: 'retry', p_error: 'ECONNREFUSED' }, 'invalid_outcome');
+    expect((await printJobs(f.locationId)).find((j) => j.id === jobId)?.status).toBe('printing');
 
-    await call(f.agent, 'claim_print_job', { p_job_id: jobId });
     await call(f.agent, 'report_print_job', { p_job_id: jobId, p_outcome: 'unknown', p_error: 'socket closed after write' });
     expect((await printJobs(f.locationId)).find((j) => j.id === jobId)?.status).toBe('unknown');
 

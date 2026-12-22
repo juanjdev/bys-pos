@@ -60,6 +60,44 @@ as $$
      and ended_at is null;
 $$;
 
+-- Admin login lockout, called only by the web server with the service role. Checking and recording
+-- happen under one lock per email and per IP, so concurrent attempts cannot slip past the limit.
+create function public.begin_admin_login(p_email text, p_ip text, p_max_failures integer, p_window_minutes integer)
+returns bigint
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(trim(p_email));
+  v_since timestamptz := now() - make_interval(mins => p_window_minutes);
+  v_id bigint;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('admin-login-email:' || v_email, 0));
+  if p_ip is not null then
+    perform pg_advisory_xact_lock(hashtextextended('admin-login-ip:' || p_ip, 0));
+  end if;
+
+  if (select count(*) from public.admin_login_attempts
+       where email = v_email and created_at > v_since and success is not true) >= p_max_failures
+     or (p_ip is not null and (select count(*) from public.admin_login_attempts
+       where ip = p_ip and created_at > v_since and success is not true) >= p_max_failures) then
+    return null;
+  end if;
+
+  insert into public.admin_login_attempts (email, ip, success) values (v_email, p_ip, null) returning id into v_id;
+  return v_id;
+end;
+$$;
+
+create function public.finish_admin_login(p_attempt_id bigint, p_success boolean) returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.admin_login_attempts set success = p_success where id = p_attempt_id and success is null;
+$$;
+
 -- Cashier management (admin from home). PINs are four digits, stored only as bcrypt hashes.
 create function public.upsert_cashier(p_id uuid, p_name text, p_role text, p_pin text default null, p_active boolean default true)
 returns uuid

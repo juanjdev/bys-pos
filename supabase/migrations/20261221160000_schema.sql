@@ -48,11 +48,12 @@ create table public.pin_attempts (
 
 create index pin_attempts_cashier_idx on public.pin_attempts (cashier_id, created_at desc);
 
+-- success is null while the sign-in is in flight; it counts as a failure until it resolves.
 create table public.admin_login_attempts (
   id bigint generated always as identity primary key,
   email text not null,
   ip text,
-  success boolean not null,
+  success boolean,
   created_at timestamptz not null default now()
 );
 

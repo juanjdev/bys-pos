@@ -43,8 +43,8 @@ begin
 end;
 $$;
 
--- printed: done. retry: nothing reached the printer, back to pending.
--- failed: gave up without writing. unknown: bytes were written, only a manual reprint sends it again.
+-- printed: done. failed: gave up without writing (the agent retries before reporting).
+-- unknown: bytes were written, only a manual reprint sends it again.
 create function public.report_print_job(p_job_id uuid, p_outcome text, p_error text default null) returns void
 language plpgsql
 security definer
@@ -53,12 +53,12 @@ as $$
 declare
   v_agent public.members := app.require_agent();
 begin
-  if p_outcome not in ('printed', 'retry', 'failed', 'unknown') then
+  if p_outcome not in ('printed', 'failed', 'unknown') then
     raise exception 'invalid_outcome';
   end if;
 
   update public.print_jobs
-     set status = case p_outcome when 'retry' then 'pending' else p_outcome end,
+     set status = p_outcome,
          last_error = case when p_outcome = 'printed' then null else left(p_error, 500) end,
          printed_at = case when p_outcome = 'printed' then now() else printed_at end,
          updated_at = now()
@@ -134,3 +134,8 @@ grant execute on function
   public.record_heartbeat(text, jsonb),
   public.record_connectivity_event(uuid, timestamptz, timestamptz)
 to authenticated;
+
+grant execute on function
+  public.begin_admin_login(text, text, integer, integer),
+  public.finish_admin_login(bigint, boolean)
+to service_role;
