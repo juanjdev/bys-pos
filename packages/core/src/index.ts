@@ -6,6 +6,7 @@ export * from './totals.ts';
 export * from './payments.ts';
 export * from './cash-close.ts';
 export * from './voids.ts';
+export * from './drawer.ts';
 export * from './numbering.ts';
 export * from './ids.ts';
 export * from './contracts.ts';
