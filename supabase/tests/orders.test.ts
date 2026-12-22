@@ -48,12 +48,13 @@ describe('takeaway', () => {
     );
 
     expect(result.total).toBe(22000);
-    const jobs = await printJobs(f.locationId, result.orderId);
+    // Both jobs come from the same transaction and share created_at, so compare them by printer.
+    const jobs = (await printJobs(f.locationId, result.orderId)).sort((a, b) => a.printer.localeCompare(b.printer));
     expect(jobs.map((j) => [j.printer, j.payload.kind])).toEqual([
-      ['kitchen', 'kitchen_round'],
       ['cashier', 'receipt'],
+      ['kitchen', 'kitchen_round'],
     ]);
-    expect(jobs[1]?.payload).toMatchObject({ total: 22000, cashTendered: 20000, openDrawer: true });
+    expect(jobs[0]?.payload).toMatchObject({ total: 22000, cashTendered: 20000, openDrawer: true });
     for (const job of jobs) expect(printJobPayload.safeParse(job.payload).success).toBe(true);
   });
 
