@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { hasNoHorizontalScroll, seedLocation } from './fixtures';
+import { hasNoHorizontalScroll, openCashSession, seedLocation } from './fixtures';
 
 const viewports = [
   { width: 1024, height: 768 },
@@ -12,6 +12,10 @@ for (const viewport of viewports) {
 
     test('inicia sesión en la estación, prueba un PIN incorrecto y entra con el correcto', async ({ page }) => {
       const location = await seedLocation();
+      // Since step 6, the cashier home needs an open cash session (see
+      // features/cash/open-cash-session-form.tsx); this test is about the station/PIN login,
+      // not that gate, so it is opened ahead of time.
+      await openCashSession(location);
 
       await page.goto('/cashier');
       await expect(page.getByRole('heading', { name: 'Configuración de la estación' })).toBeVisible();

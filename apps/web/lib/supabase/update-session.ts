@@ -1,10 +1,19 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import type { User } from '@supabase/supabase-js';
 import { supabaseAnonKey, supabaseUrl } from './env';
 
-// Refreshes the Supabase Auth session cookies (station and admin only; cashier PIN sessions
-// are our own `cashier_sessions` rows, not Supabase Auth, so they are untouched here).
-export async function updateSession(request: NextRequest): Promise<NextResponse> {
+export interface SessionUpdate {
+  response: NextResponse;
+  // Whoever is signed in via Supabase Auth (station or admin). Cashier PIN sessions are our own
+  // `cashier_sessions` rows, not Supabase Auth, so they never appear here.
+  user: User | null;
+}
+
+// Refreshes the Supabase Auth session cookies and reports who, if anyone, is signed in, so the
+// proxy can redirect unauthenticated requests to /admin/* before any admin page even renders
+// (defence in depth; the real guard is requireAdmin() in app/(admin)/layout.tsx).
+export async function updateSession(request: NextRequest): Promise<SessionUpdate> {
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(supabaseUrl(), supabaseAnonKey(), {
@@ -26,7 +35,9 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
 
   // Validates the session against Supabase Auth and refreshes it if needed. Do not swap this
   // for reading the cookie directly: that would skip the refresh and log people out at random.
-  await supabase.auth.getUser();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  return response;
+  return { response, user };
 }

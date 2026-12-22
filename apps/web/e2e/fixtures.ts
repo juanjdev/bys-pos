@@ -35,8 +35,13 @@ export function serviceClient(): SupabaseClient {
 }
 
 export interface SeededLocation {
+  locationId: string;
   stationEmail: string;
   stationPassword: string;
+  agentEmail: string;
+  agentPassword: string;
+  ownerEmail: string;
+  ownerPassword: string;
   nonAdminEmail: string;
   nonAdminPassword: string;
   cashierId: string;
@@ -44,8 +49,9 @@ export interface SeededLocation {
   cashierPin: string;
 }
 
-// Seeds one fresh location with a station account, an admin (owner) and an active cashier,
-// the same way supabase/tests/fixture.ts and apps/web/tests/fixture.ts do for Vitest.
+// Seeds one fresh location with a station account, an admin (owner), a print agent account and
+// an active cashier, the same way supabase/tests/fixture.ts and apps/web/tests/fixture.ts do for
+// Vitest.
 export async function seedLocation(): Promise<SeededLocation> {
   const { url, anonKey, serviceKey } = supabaseEnv();
   const service: SupabaseClient = createClient(url, serviceKey, clientOptions);
@@ -55,7 +61,7 @@ export async function seedLocation(): Promise<SeededLocation> {
   const { error: locationError } = await service.from('locations').insert({ id: locationId, name: 'Buenas y Santas (e2e)' });
   if (locationError) throw new Error(locationError.message);
 
-  async function createMember(role: 'station' | 'admin', displayName: string) {
+  async function createMember(role: 'station' | 'admin' | 'print_agent', displayName: string) {
     const email = `${role}-${randomUUID()}@test.local`;
     const created = await service.auth.admin.createUser({ email, password, email_confirm: true });
     if (created.error || !created.data.user) throw new Error(created.error?.message ?? 'createUser failed');
@@ -69,6 +75,7 @@ export async function seedLocation(): Promise<SeededLocation> {
 
   const station = await createMember('station', 'Caja');
   const owner = await createMember('admin', 'Papá');
+  const agent = await createMember('print_agent', 'Agente');
 
   const ownerClient: SupabaseClient = createClient(url, anonKey, clientOptions);
   const signIn = await ownerClient.auth.signInWithPassword({ email: owner.email, password: owner.password });
@@ -88,14 +95,129 @@ export async function seedLocation(): Promise<SeededLocation> {
   // The station account is a real, non-admin member: reused to check that the admin login
   // refuses a correct password on the wrong role.
   return {
+    locationId,
     stationEmail: station.email,
     stationPassword: station.password,
+    agentEmail: agent.email,
+    agentPassword: agent.password,
+    ownerEmail: owner.email,
+    ownerPassword: owner.password,
     nonAdminEmail: station.email,
     nonAdminPassword: station.password,
     cashierId,
     cashierName,
     cashierPin,
   };
+}
+
+// The cookie name @supabase/supabase-js derives by default: `sb-<project-ref>-auth-token`,
+// where the ref is the first label of the API host (see SupabaseClient's defaultStorageKey).
+// For the local stack that host is 127.0.0.1, so the ref is "127".
+function authCookieName(url: string): string {
+  return `sb-${new URL(url).hostname.split('.')[0]}-auth-token`;
+}
+
+export interface SessionCookie {
+  name: string;
+  value: string;
+}
+
+// Signs in without going through a browser form, so tests can check what a role's *session*
+// is allowed to see (station, print_agent) even when that role has no login UI of its own (the
+// print agent only ever authenticates from apps/print-agent, never through this web app).
+// @supabase/ssr stores the session as a cookie encoded the same way createBrowserClient would
+// (cookieEncoding defaults to "base64url": a "base64-" prefix plus the base64url JSON), so
+// injecting this cookie before the first request is equivalent to a real sign-in.
+export async function sessionCookie(email: string, password: string): Promise<SessionCookie> {
+  const { url, anonKey } = supabaseEnv();
+  const client = createClient(url, anonKey, clientOptions);
+  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  if (error || !data.session) throw new Error(error?.message ?? 'sign-in failed');
+
+  const value = `base64-${Buffer.from(JSON.stringify(data.session), 'utf8').toString('base64url')}`;
+  return { name: authCookieName(url), value };
+}
+
+export interface SeededMenu {
+  categoryId: string;
+  categoryName: string;
+  productId: string;
+  productName: string;
+  productPrice: number;
+  modifierId: string;
+  modifierName: string;
+  modifierPrice: number;
+}
+
+// One category, one product with one linked modifier: enough for the order flows under test.
+export async function seedMenu(locationId: string): Promise<SeededMenu> {
+  const service = serviceClient();
+  const categoryId = randomUUID();
+  const productId = randomUUID();
+  const modifierId = randomUUID();
+  const categoryName = 'Hamburguesas';
+  const productName = 'Sencilla';
+  const productPrice = 15000;
+  const modifierName = 'Queso extra';
+  const modifierPrice = 3000;
+
+  const { error: categoryError } = await service.from('categories').insert({ id: categoryId, location_id: locationId, name: categoryName });
+  if (categoryError) throw new Error(categoryError.message);
+
+  const inserts = await Promise.all([
+    service.from('products').insert({ id: productId, location_id: locationId, category_id: categoryId, name: productName, price: productPrice }),
+    service.from('modifiers').insert({ id: modifierId, location_id: locationId, name: modifierName, price_delta: modifierPrice }),
+  ]);
+  for (const result of inserts) if (result.error) throw new Error(result.error.message);
+
+  const { error } = await service.from('product_modifiers').insert({ product_id: productId, modifier_id: modifierId, location_id: locationId });
+  if (error) throw new Error(error.message);
+
+  return { categoryId, categoryName, productId, productName, productPrice, modifierId, modifierName, modifierPrice };
+}
+
+// Opens a cash session the same way the cashier screen does (verify_pin, then
+// open_cash_session), so order/payment flows do not each have to drive the "Abrir caja" UI.
+export async function openCashSession(location: SeededLocation, openingAmount = 0): Promise<void> {
+  const { url, anonKey } = supabaseEnv();
+  const station = createClient(url, anonKey, clientOptions);
+  const signIn = await station.auth.signInWithPassword({ email: location.stationEmail, password: location.stationPassword });
+  if (signIn.error) throw new Error(signIn.error.message);
+
+  const { data: cashierSessionId, error: pinError } = await station.rpc('verify_pin', {
+    p_cashier_id: location.cashierId,
+    p_pin: location.cashierPin,
+  });
+  if (pinError || !cashierSessionId) throw new Error(pinError?.message ?? 'verify_pin did not return a session id');
+
+  const { error } = await station.rpc('open_cash_session', {
+    p_id: randomUUID(),
+    p_cashier_session_id: cashierSessionId,
+    p_opening_amount: openingAmount,
+  });
+  if (error) throw new Error(error.message);
+}
+
+// Drives the real station login + PIN flow (see station-pin.spec.ts), landing on /cashier/home
+// with the given cashier signed in.
+export async function loginAsCashier(
+  page: import('@playwright/test').Page,
+  location: SeededLocation,
+  options: { waitForWorkspace?: boolean } = {},
+): Promise<void> {
+  await page.goto('/cashier');
+  await page.waitForLoadState('networkidle');
+  await page.getByLabel('Correo de la estación').fill(location.stationEmail);
+  await page.getByLabel('Contraseña').fill(location.stationPassword);
+  await page.getByRole('button', { name: 'Configurar estación' }).click();
+
+  await page.getByRole('heading', { name: '¿Quién eres?' }).waitFor();
+  await page.getByRole('button', { name: location.cashierName, exact: true }).click();
+  for (const digit of location.cashierPin) {
+    await page.getByRole('button', { name: digit, exact: true }).click();
+  }
+  if (options.waitForWorkspace === false) return;
+  await page.getByRole('heading', { name: `Bienvenido, ${location.cashierName}` }).waitFor();
 }
 
 export async function hasNoHorizontalScroll(page: { evaluate: <T>(fn: () => T) => Promise<T> }): Promise<boolean> {

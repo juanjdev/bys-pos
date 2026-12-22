@@ -1,8 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 import { supabaseEnv } from './e2e/fixtures';
+import { PORT, baseURL } from './e2e/port';
 
-const PORT = 3100;
-const baseURL = `http://127.0.0.1:${PORT}`;
 const env = supabaseEnv();
 
 export default defineConfig({

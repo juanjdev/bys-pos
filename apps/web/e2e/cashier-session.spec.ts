@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { hasNoHorizontalScroll, seedLocation, serviceClient } from './fixtures';
+import { hasNoHorizontalScroll, openCashSession, seedLocation, serviceClient } from './fixtures';
 
 const LOCKED_MESSAGE = 'Este cajero quedó bloqueado por varios PIN incorrectos. Espera unos minutos e intenta de nuevo.';
 const MAX_PIN_ATTEMPTS = 8;
@@ -30,6 +30,9 @@ for (const viewport of viewports) {
       // with the others.
       const location = await seedLocation();
       const service = serviceClient();
+      // Since step 6, the cashier home needs an open cash session; this test is about
+      // "Cambiar cajero" ending the session, not that gate, so it is opened ahead of time.
+      await openCashSession(location);
 
       await openStation(page, location);
       await page.getByRole('button', { name: location.cashierName, exact: true }).click();
