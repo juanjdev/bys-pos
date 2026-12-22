@@ -33,19 +33,25 @@ function formatTime(iso: string): string {
   return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`;
 }
 
+// Keeps the leading indent; continuation lines hang under the text after a "- " or "+ " marker.
 export function wrap(text: string, width: number): string[] {
+  const indent = /^\s*/.exec(text)?.[0] ?? '';
+  const body = text.slice(indent.length);
+  const hanging = indent + (/^[-+] /.test(body) ? '  ' : '');
   const lines: string[] = [];
+  let prefix = indent;
   let current = '';
-  for (const word of text.split(/\s+/).filter(Boolean)) {
-    if (!current) current = word;
+  for (const word of body.split(/\s+/).filter(Boolean)) {
+    if (!current) current = prefix + word;
     else if (current.length + 1 + word.length <= width) current += ` ${word}`;
     else {
       lines.push(current);
-      current = word;
+      prefix = hanging;
+      current = prefix + word;
     }
     while (current.length > width) {
       lines.push(current.slice(0, width));
-      current = current.slice(width);
+      current = prefix + current.slice(width);
     }
   }
   if (current) lines.push(current);

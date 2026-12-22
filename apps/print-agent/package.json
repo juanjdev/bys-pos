@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env.local src/main.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "fake-printers": "node src/dev/fake-printers.ts"
   },
   "dependencies": {
     "@bys/core": "workspace:*",

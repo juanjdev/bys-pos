@@ -38,6 +38,15 @@ describe('kitchen round ticket', () => {
     expect(ticket).not.toContain('REIMPRESIÓN');
   });
 
+  it('indents modifiers under their item, also when they wrap', () => {
+    const ticket = text(
+      render({ ...round, lines: [{ quantity: 1, productName: 'Perro caliente', modifiers: ['Sin cebolla y sin salsas de ninguna clase'] }] }, { columns: 32 }),
+    );
+
+    expect(ticket).toContain('    - Sin cebolla y sin salsas\n');
+    expect(ticket).toContain('\n      de ninguna clase\n');
+  });
+
   it('labels takeaway orders and ends with a cut', () => {
     const bytes = render({ ...round, orderType: 'takeaway', tableNumber: null, roundNo: 1 });
 
