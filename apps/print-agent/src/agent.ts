@@ -67,6 +67,17 @@ export function createAgent(config: AgentConfig, deps: AgentDeps = {}): Agent {
   let stopping = false;
   let started = false;
 
+  // Heartbeat and poll calls fire without being awaited by their caller (timers, the Realtime
+  // callback, and the initial calls in start()). Tracking them here lets stop() wait for one
+  // still in flight, so its eventual connectivity write is queued before flush() runs.
+  const inFlightNetworkCalls = new Set<Promise<unknown>>();
+
+  function trackInFlight<T>(promise: Promise<T>): Promise<T> {
+    inFlightNetworkCalls.add(promise);
+    promise.finally(() => inFlightNetworkCalls.delete(promise)).catch(() => {});
+    return promise;
+  }
+
   async function flushConnectivity(): Promise<void> {
     for (const entry of connectivity.pendingEntries()) {
       try {
@@ -218,15 +229,15 @@ export function createAgent(config: AgentConfig, deps: AgentDeps = {}): Agent {
     await retryForever('sign in', () => gateway.signIn());
     await recoverStaleJobs();
 
-    unsubscribe = gateway.subscribeJobs(() => void pollPending());
-    pollTimer = setInterval(() => void pollPending(), config.pollIntervalMs);
-    heartbeatTimer = setInterval(() => void sendHeartbeat(), config.heartbeatIntervalMs);
+    unsubscribe = gateway.subscribeJobs(() => void trackInFlight(pollPending()));
+    pollTimer = setInterval(() => void trackInFlight(pollPending()), config.pollIntervalMs);
+    heartbeatTimer = setInterval(() => void trackInFlight(sendHeartbeat()), config.heartbeatIntervalMs);
 
     healthServer = createHealthServer(getStatus);
     await healthServer.listen(config.healthPort);
 
-    await sendHeartbeat();
-    await pollPending();
+    await trackInFlight(sendHeartbeat());
+    await trackInFlight(pollPending());
   }
 
   async function stop(): Promise<void> {
@@ -236,11 +247,19 @@ export function createAgent(config: AgentConfig, deps: AgentDeps = {}): Agent {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     unsubscribe?.();
 
+    // No new heartbeat or poll call can start now; wait for any still running so its eventual
+    // connectivity write is queued before flush() below, or the file on disk could miss the
+    // outcome of a call that was still in flight when the signal landed.
+    await Promise.race([Promise.all(inFlightNetworkCalls), sleep(5000)]);
+
     // Lets whatever is already printing finish, without accepting new jobs.
     await Promise.race([
       Promise.all([queues.kitchen.push(() => Promise.resolve()), queues.cashier.push(() => Promise.resolve())]),
       sleep(5000),
     ]);
+
+    // Every connectivity write above is now queued; wait for it to actually land on disk.
+    await connectivity.flush();
 
     await healthServer?.close();
     await gateway.close();

@@ -1,12 +1,14 @@
 import net from 'node:net';
 import type { StatusQueryNumber } from './printer-status.ts';
 
-export type FakePrinterMode = 'normal' | 'drop-after-data' | 'hang' | 'silent';
+export type FakePrinterMode = 'normal' | 'hang' | 'silent' | 'reset-after-delay';
 
 export interface FakePrinterOptions {
   mode?: FakePrinterMode;
   // A configured byte answers that DLE EOT query; an absent one stays silent (the client times out).
   statusBytes?: Partial<Record<StatusQueryNumber, number>>;
+  // 'reset-after-delay' only: how long to stay silent before resetting the connection.
+  delayMs?: number;
 }
 
 function statusQueryNumber(chunk: Buffer): StatusQueryNumber | null {
@@ -33,6 +35,15 @@ export async function startFakePrinter(modeOrOptions: FakePrinterMode | FakePrin
     // Never reads: TCP backpressure builds up and the client's write never flushes.
     if (mode === 'hang') return;
 
+    // Also never reads, but resets the connection after a fixed delay instead of staying
+    // hung forever. Paired with a payload far larger than the loopback socket buffers, the
+    // client is always still mid-write (blocked on backpressure) when the reset lands, so the
+    // "written but reset" outcome below is deterministic instead of racing the payload size.
+    if (mode === 'reset-after-delay') {
+      setTimeout(() => socket.resetAndDestroy(), options.delayMs ?? 150);
+      return;
+    }
+
     let receivedTicket = false;
     socket.on('data', (chunk: Buffer) => {
       const n = statusQueryNumber(chunk);
@@ -46,7 +57,6 @@ export async function startFakePrinter(modeOrOptions: FakePrinterMode | FakePrin
         ticketCount += 1;
       }
       received.push(chunk);
-      if (mode === 'drop-after-data') socket.resetAndDestroy();
     });
     socket.on('end', () => {
       if (mode === 'normal') socket.end();

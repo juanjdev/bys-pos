@@ -1,119 +1,25 @@
 import { mkdtemp, rm } from 'node:fs/promises';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { newId, type PrintJobPayload } from '@bys/core';
 import { createClient } from '@supabase/supabase-js';
 import { afterEach, describe, expect, inject, it } from 'vitest';
 import * as fixture from '../../../supabase/tests/fixture.ts';
+import {
+  createAgentCredentials,
+  createTcpProxy,
+  freePort,
+  heartbeatRow,
+  insertJob,
+  jobRow,
+  kitchenPayload,
+  waitFor,
+} from './agent.test-helper.ts';
 import { createAgent, type Agent } from './agent.ts';
 import type { AgentConfig } from './config.ts';
-import { startFakePrinter } from './fake-printer.test-helper.ts';
+import { closedPort, startFakePrinter } from './fake-printer.test-helper.ts';
 
 const env = inject('supabase');
 const clientOptions = { auth: { persistSession: false, autoRefreshToken: false } };
-const agentPassword = 'Print-agent-test-password-2026';
-
-async function createAgentCredentials(locationId: string) {
-  const email = `print-agent-test-${newId()}@test.local`;
-  const created = await fixture.service.auth.admin.createUser({ email, password: agentPassword, email_confirm: true });
-  if (created.error) throw new Error(created.error.message);
-  const { error } = await fixture.service
-    .from('members')
-    .insert({ user_id: created.data.user.id, location_id: locationId, role: 'print_agent', display_name: 'Agente de pruebas' });
-  if (error) throw new Error(error.message);
-  return { email, password: agentPassword };
-}
-
-function kitchenPayload(overrides: Partial<Extract<PrintJobPayload, { kind: 'kitchen_round' }>> = {}): PrintJobPayload {
-  return {
-    kind: 'kitchen_round',
-    orderNumber: '1',
-    orderType: 'takeaway',
-    tableNumber: null,
-    roundNo: 1,
-    createdAt: new Date().toISOString(),
-    lines: [{ quantity: 1, productName: 'Salchipapa', modifiers: [] }],
-    ...overrides,
-  };
-}
-
-async function insertJob(locationId: string, printer: 'kitchen' | 'cashier', payload: PrintJobPayload = kitchenPayload()) {
-  const id = newId();
-  const { error } = await fixture.service.from('print_jobs').insert({ id, location_id: locationId, printer, payload });
-  if (error) throw new Error(error.message);
-  return id;
-}
-
-async function jobRow(id: string) {
-  const { data, error } = await fixture.service.from('print_jobs').select('*').eq('id', id).single();
-  if (error) throw new Error(error.message);
-  return data as { status: string; last_error: string | null };
-}
-
-async function waitFor<T>(label: string, fn: () => Promise<T | undefined | false>, timeoutMs = 10_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const result = await fn();
-    if (result) return result;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for: ${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-// A raw TCP passthrough in front of the local Supabase API, so a test can take the network
-// down and bring it back without touching the real stack. A plain byte pipe works for both
-// the REST/RPC calls and the Realtime websocket.
-function createTcpProxy(targetHost: string, targetPort: number) {
-  const sockets = new Set<net.Socket>();
-  let server: net.Server;
-  let port = 0;
-
-  function listen(): net.Server {
-    const instance = net.createServer((client) => {
-      const upstream = net.connect(targetPort, targetHost);
-      sockets.add(client);
-      sockets.add(upstream);
-      client.pipe(upstream);
-      upstream.pipe(client);
-      const cleanup = () => {
-        client.destroy();
-        upstream.destroy();
-      };
-      client.on('error', cleanup);
-      upstream.on('error', cleanup);
-      client.on('close', () => sockets.delete(client));
-      upstream.on('close', () => sockets.delete(upstream));
-    });
-    return instance;
-  }
-
-  return {
-    start: () =>
-      new Promise<number>((resolve) => {
-        server = listen();
-        server.listen(0, '127.0.0.1', () => {
-          port = (server.address() as net.AddressInfo).port;
-          resolve(port);
-        });
-      }),
-    down: () =>
-      new Promise<void>((resolve) => {
-        for (const socket of sockets) socket.destroy();
-        server.close(() => resolve());
-      }),
-    up: () =>
-      new Promise<void>((resolve) => {
-        server = listen();
-        server.listen(port, '127.0.0.1', () => resolve());
-      }),
-    close: () =>
-      new Promise<void>((resolve) => {
-        for (const socket of sockets) socket.destroy();
-        server.close(() => resolve());
-      }),
-  };
-}
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -161,14 +67,6 @@ async function startAgent(config: AgentConfig): Promise<Agent> {
   await agent.start();
   cleanups.push(() => agent.stop());
   return agent;
-}
-
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as net.AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
 }
 
 describe('agent integration', () => {
@@ -270,9 +168,8 @@ describe('agent integration', () => {
     await startAgent(config);
 
     await waitFor('a heartbeat row exists', async () => {
-      const { data, error } = await fixture.service.from('agent_heartbeats').select('*').eq('location_id', f.locationId);
-      if (error) throw new Error(error.message);
-      return data.length > 0 && data[0];
+      const row = await heartbeatRow(f.locationId).catch(() => undefined);
+      return row;
     });
   });
 
@@ -308,5 +205,125 @@ describe('agent integration', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body).toMatchObject({ cloud: { online: true } });
+  });
+
+  describe('heartbeat printer details', () => {
+    it('reports a printer whose connection fails as offline, carrying the error from the failed job', async () => {
+      const { f, config } = await setup({ heartbeatIntervalMs: 200, pollIntervalMs: 200 });
+      const down = await closedPort();
+      const withDownKitchen: AgentConfig = {
+        ...config,
+        printers: { kitchen: { ...down, statusCheck: false }, cashier: { ...config.printers.cashier } },
+      };
+      const jobId = await insertJob(f.locationId, 'kitchen');
+
+      await startAgent(withDownKitchen);
+
+      await waitFor(
+        'the kitchen job is reported failed',
+        async () => {
+          const row = await jobRow(jobId);
+          return row.status === 'failed' && row;
+        },
+        15_000,
+      );
+
+      // Idle probing alone (see below) can also report online: false, without an error, as
+      // soon as the agent starts and the queue is still empty. Wait for the error specifically,
+      // which only the failed job's own outcome ever sets.
+      const heartbeat = await waitFor(
+        'the heartbeat reports the kitchen printer offline with its error',
+        async () => {
+          const row = await heartbeatRow(f.locationId).catch(() => undefined);
+          return row?.printers.kitchen.lastError === 'ECONNREFUSED' && row;
+        },
+        15_000,
+      );
+      expect(heartbeat.printers.kitchen).toMatchObject({ online: false, lastError: 'ECONNREFUSED' });
+    });
+
+    it('reports a verified paper-near-end warning without failing the job', async () => {
+      const { f, config } = await setup();
+      const nearEndKitchen = await startFakePrinter({ statusBytes: { 1: 0x12, 2: 0x12, 4: 0x12 | 0x0c } });
+      cleanups.push(() => nearEndKitchen.close());
+      const withStatusCheck: AgentConfig = {
+        ...config,
+        printers: { kitchen: { ...nearEndKitchen.address, statusCheck: true }, cashier: { ...config.printers.cashier } },
+      };
+      const jobId = await insertJob(f.locationId, 'kitchen');
+
+      await startAgent(withStatusCheck);
+
+      await waitFor('the kitchen job is printed', async () => {
+        const row = await jobRow(jobId);
+        return row.status === 'printed' && row;
+      });
+      const heartbeat = await waitFor('the heartbeat reports the paper-near-end warning', async () => {
+        const row = await heartbeatRow(f.locationId).catch(() => undefined);
+        return row?.printers.kitchen.paperLow === true && row;
+      });
+
+      expect(heartbeat.printers.kitchen).toMatchObject({ online: true, statusVerified: true, paperLow: true });
+      expect(heartbeat.printers.kitchen.lastError).toBeUndefined();
+    });
+
+    it('reports statusVerified: false when the printer never answers the status queries', async () => {
+      const { f, config, kitchen } = await setup();
+      const withStatusCheck: AgentConfig = {
+        ...config,
+        printers: { kitchen: { ...kitchen.address, statusCheck: true }, cashier: { ...config.printers.cashier } },
+      };
+      const jobId = await insertJob(f.locationId, 'kitchen');
+
+      await startAgent(withStatusCheck);
+
+      await waitFor('the kitchen job is printed', async () => {
+        const row = await jobRow(jobId);
+        return row.status === 'printed' && row;
+      });
+      const heartbeat = await waitFor('a heartbeat row exists', async () => heartbeatRow(f.locationId).catch(() => undefined));
+
+      expect(heartbeat.printers.kitchen).toMatchObject({ online: true, statusVerified: false, paperLow: false });
+    });
+  });
+
+  describe('idle-only reachability probe', () => {
+    it('never probes a printer whose queue is busy, but keeps probing the idle one', async () => {
+      const { f, config, kitchen, cashier } = await setup({ heartbeatIntervalMs: 150, pollIntervalMs: 150 });
+      await kitchen.close();
+      const hangingKitchen = await startFakePrinter('hang');
+      cleanups.push(() => hangingKitchen.close());
+      const withHanging: AgentConfig = {
+        ...config,
+        printers: { kitchen: { ...hangingKitchen.address, statusCheck: false }, cashier: { ...config.printers.cashier } },
+      };
+
+      const agent = await startAgent(withHanging);
+      // Far larger than any loopback socket buffer: the hanging printer never reads, so this
+      // write genuinely blocks on backpressure instead of flushing instantly like a real ticket.
+      const hugeTicket = kitchenPayload({ lines: [{ quantity: 1, productName: 'X'.repeat(20_000_000), modifiers: [] }] });
+      await insertJob(f.locationId, 'kitchen', hugeTicket);
+
+      // Captured in the same check as the busy signal, so a connection the job itself makes
+      // right around this instant is never mistaken for an extra probe below.
+      let kitchenConnectionsAtBusy = -1;
+      await waitFor('the kitchen job keeps the queue busy', async () => {
+        const status = agent.getStatus() as { queues: { kitchen: number } };
+        if (status.queues.kitchen === 0) return undefined;
+        kitchenConnectionsAtBusy = hangingKitchen.connections();
+        return true;
+      });
+
+      const cashierConnectionsBefore = cashier.connections();
+      await waitFor(
+        'several heartbeats tick while the kitchen queue stays busy',
+        async () => cashier.connections() >= cashierConnectionsBefore + 2 || undefined,
+      );
+
+      // At most the job's own connection, landing right around when busy was observed; never
+      // one more for every heartbeat tick that happened while the queue stayed busy.
+      expect(hangingKitchen.connections() - kitchenConnectionsAtBusy).toBeLessThanOrEqual(1);
+      expect(hangingKitchen.tickets()).toBe(0);
+    });
   });
 });

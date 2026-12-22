@@ -14,9 +14,9 @@ const payload = {
   lines: [{ quantity: 1, productName: 'Salchipapa', modifiers: [] }],
 };
 const job = { id: 'job-1', printer: 'kitchen' as const, payload, reprint: false };
-// Large enough that a printer resetting right after its first chunk reliably errors our
-// write before it can finish flushing, instead of racing it.
-const bigPayload = { ...payload, lines: [{ quantity: 1, productName: 'X'.repeat(3_000_000), modifiers: [] }] };
+// Far larger than any loopback socket buffer, so a printer that never reads and resets after
+// a delay always catches our write still in flight, instead of racing it.
+const bigPayload = { ...payload, lines: [{ quantity: 1, productName: 'X'.repeat(20_000_000), modifiers: [] }] };
 const bigJob = { ...job, payload: bigPayload };
 const address = { host: '127.0.0.1', port: 9100 };
 
@@ -143,7 +143,7 @@ describe('runPrintJob', () => {
     });
 
     it('marks the job unknown, without retrying or crashing, when the printer dies after the write', async () => {
-      printer = await startFakePrinter('drop-after-data');
+      printer = await startFakePrinter('reset-after-delay');
       const { all, sleep } = deps([], { printers: { kitchen: printer.address, cashier: printer.address } });
       const { send: _ignored, ...real } = all;
 

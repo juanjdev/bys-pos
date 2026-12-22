@@ -98,6 +98,27 @@ describe('ConnectivityLog', () => {
     expect(JSON.parse(raw)).toEqual({ openSince: '2026-12-21T10:00:00.000Z', pending: [] });
   });
 
+  it('flush waits for a write its caller never awaited, so the file matches memory afterwards', async () => {
+    const log = new ConnectivityLog(stateDir);
+    await log.load();
+
+    // Mirrors how the agent's heartbeat and poll loops call these methods: fired without
+    // being awaited by the caller.
+    void log.markOffline(new Date('2026-12-21T10:00:00.000Z'));
+
+    await log.flush();
+
+    const raw = await readFile(path.join(stateDir, 'connectivity.json'), 'utf8');
+    expect(JSON.parse(raw)).toEqual({ openSince: '2026-12-21T10:00:00.000Z', pending: [] });
+  });
+
+  it('flush resolves immediately when nothing was requested', async () => {
+    const log = new ConnectivityLog(stateDir);
+    await log.load();
+
+    await expect(log.flush()).resolves.toBeUndefined();
+  });
+
   it('survives overlapping updates from different callers and keeps the latest state on disk', async () => {
     const log = new ConnectivityLog(stateDir);
     await log.load();

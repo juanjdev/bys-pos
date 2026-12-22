@@ -3,7 +3,9 @@ import { closedPort, startFakePrinter } from './fake-printer.test-helper.ts';
 import { sendToPrinter } from './tcp-printer.ts';
 
 const data = new Uint8Array([0x1b, 0x40, 0x48, 0x6f, 0x6c, 0x61, 0x0a, 0x1d, 0x56, 0x42, 0x00]);
-const largeData = new Uint8Array(2 * 1024 * 1024).fill(0x41);
+// Far larger than any loopback socket buffer, so a connection that never reads always has a
+// write still pending, instead of racing the payload to flush first.
+const hugeData = new Uint8Array(16 * 1024 * 1024).fill(0x41);
 let printer: Awaited<ReturnType<typeof startFakePrinter>> | undefined;
 
 // sendToPrinter resolves as soon as its own write is flushed, without any confirmation from
@@ -48,10 +50,10 @@ describe('sendToPrinter', () => {
     expect(result).toMatchObject({ ok: false, written: false, error: 'ECONNREFUSED', retryable: true });
   });
 
-  it('reports a printer that resets the connection right after a large payload as written and not retryable', async () => {
-    printer = await startFakePrinter('drop-after-data');
+  it('reports a printer that resets the connection mid-write as written and not retryable', async () => {
+    printer = await startFakePrinter('reset-after-delay');
 
-    const result = await sendToPrinter(printer.address, largeData);
+    const result = await sendToPrinter(printer.address, hugeData);
 
     expect(result).toMatchObject({ ok: false, written: true, retryable: false });
   });
@@ -59,7 +61,7 @@ describe('sendToPrinter', () => {
   it('reports a write timeout as written once a large payload cannot flush because the printer never reads', async () => {
     printer = await startFakePrinter('hang');
 
-    const result = await sendToPrinter(printer.address, largeData, { writeTimeoutMs: 300 });
+    const result = await sendToPrinter(printer.address, hugeData, { writeTimeoutMs: 300 });
 
     expect(result).toMatchObject({ ok: false, written: true, error: 'write timeout', retryable: false });
   });

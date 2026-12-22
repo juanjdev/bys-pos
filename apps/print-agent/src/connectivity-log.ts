@@ -101,4 +101,11 @@ export class ConnectivityLog {
     this.#state = { ...this.#state, pending };
     await this.#persist();
   }
+
+  // Waits for every write already requested by the time this is called, even one whose
+  // caller never awaited it (the agent's heartbeat and poll loops fire without awaiting).
+  // Lets a graceful shutdown make sure the file on disk matches memory before the process exits.
+  async flush(): Promise<void> {
+    await this.#writes;
+  }
 }
