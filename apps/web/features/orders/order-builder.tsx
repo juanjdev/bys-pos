@@ -1,17 +1,18 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { formatCop, openTabInput, orderTotal, submitTakeawayInput, type MenuChangedDetail, type PaymentInput } from '@bys/core';
+import { openTabInput, orderTotal, submitTakeawayInput, type MenuChangedDetail, type PaymentInput } from '@bys/core';
 import type { MenuCategory } from '@/data/pos-data-source';
 import type { PosDataSource } from '@/data/pos-data-source';
 import { PosError } from '@/data/pos-errors';
 import { Button } from '@/components/ui/button';
 import { NumericKeypad } from '@/components/numeric-keypad';
-import { MenuGrid } from '@/features/menu/menu-grid';
 import { PaymentScreen } from '@/features/payments/payment-screen';
-import { Cart } from './cart';
+import { CashierSidePanel } from '@/features/cashier-shell/cashier-shell';
+import { NewOrderScreen } from './new-order-screen';
+import { OrderCartPanel } from './order-cart-panel';
 import { MenuChangedDialog } from './menu-changed-dialog';
-import { addProductToLines, applyMenuChanged, changeLineQuantity, removeLine } from './lines';
+import { addProductToLines, applyMenuChanged, changeLineQuantity } from './lines';
 import { clearDraft, emptyDraft, loadDraft, saveDraft, type OrderDraft } from './draft';
 
 interface OrderBuilderProps {
@@ -114,9 +115,9 @@ export function OrderBuilder({ dataSource, cashierSessionId, categories, online,
 
   if (step === 'table') {
     return (
-      <div className="flex flex-col items-center gap-6 p-6">
-        <h2 className="text-xl font-semibold">Número de mesa</h2>
-        <p className="text-3xl font-semibold" aria-live="polite">
+      <div className="flex flex-1 flex-col items-center justify-center gap-6 p-6">
+        <h2 className="text-2xl font-bold tracking-title text-foreground">Número de mesa</h2>
+        <p className="text-3xl font-bold tabular-nums text-foreground" aria-live="polite">
           {tableDigits || '—'}
         </p>
         <NumericKeypad value={tableDigits} onChange={setTableDigits} maxLength={3} tripleZero={false} />
@@ -154,65 +155,42 @@ export function OrderBuilder({ dataSource, cashierSessionId, categories, online,
     );
   }
 
-  const total = orderTotal(draft.lines);
+  const productQuantities = new Map<string, number>();
+  for (const line of draft.lines) {
+    productQuantities.set(line.productId, (productQuantities.get(line.productId) ?? 0) + line.quantity);
+  }
+
+  const productsWithModifierOptions = new Set<string>();
+  for (const category of categories) {
+    for (const product of category.products) {
+      if (product.modifiers.length > 0) productsWithModifierOptions.add(product.id);
+    }
+  }
 
   return (
-    <div className="flex flex-col gap-6 p-4 lg:flex-row">
-      <div className="flex-1">
-        <MenuGrid categories={categories} onAddProduct={(product, modifierIds) => setDraft((d) => ({ ...d, lines: addProductToLines(d.lines, product, modifierIds) }))} />
-      </div>
-      <div className="flex w-full flex-col gap-4 lg:w-96">
-        <div className="flex gap-2">
-          <Button
-            type="button"
-            variant={draft.type === 'takeaway' ? 'default' : 'outline'}
-            className="flex-1"
-            onClick={() => setDraft((d) => ({ ...d, type: 'takeaway', tableNumber: null }))}
-          >
-            Para llevar
-          </Button>
-          <Button
-            type="button"
-            variant={draft.type === 'dine_in' ? 'default' : 'outline'}
-            className="flex-1"
-            onClick={() => setDraft((d) => ({ ...d, type: 'dine_in' }))}
-          >
-            Mesa
-          </Button>
-        </div>
-
-        {draft.type === 'dine_in' ? (
-          <Button type="button" variant="outline" onClick={() => setStep('table')}>
-            {draft.tableNumber == null ? 'Elegir mesa' : `Mesa ${draft.tableNumber} (cambiar)`}
-          </Button>
-        ) : null}
-
-        <Cart
+    <>
+      <NewOrderScreen
+        categories={categories}
+        productQuantities={productQuantities}
+        onAddProduct={(product, modifierIds) => setDraft((d) => ({ ...d, lines: addProductToLines(d.lines, product, modifierIds) }))}
+      />
+      <CashierSidePanel>
+        <OrderCartPanel
           lines={draft.lines}
-          onRemoveLine={(lineId) => setDraft((d) => ({ ...d, lines: removeLine(d.lines, lineId) }))}
+          productsWithModifierOptions={productsWithModifierOptions}
+          type={draft.type}
+          onTypeChange={(type) => setDraft((d) => ({ ...d, type, tableNumber: type === 'takeaway' ? null : d.tableNumber }))}
+          tableNumber={draft.tableNumber}
+          onChooseTable={() => setStep('table')}
+          onOpenTable={openTab}
+          onClear={() => setDraft((d) => ({ ...d, lines: [] }))}
           onChangeQuantity={(lineId, quantity) => setDraft((d) => ({ ...d, lines: changeLineQuantity(d.lines, lineId, quantity) }))}
+          onCheckout={() => setStep('payment')}
+          pending={pending}
+          online={online}
+          error={error}
         />
-
-        {error ? (
-          <p role="alert" className="text-destructive text-sm">
-            {error}
-          </p>
-        ) : null}
-
-        {draft.type === 'takeaway' ? (
-          <Button type="button" size="xl" disabled={draft.lines.length === 0} onClick={() => setStep('payment')}>
-            Cobrar ({formatCop(total)})
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            disabled={draft.lines.length === 0 || draft.tableNumber == null || pending || !online}
-            onClick={openTab}
-          >
-            {!online ? 'Esperando conexión…' : pending ? 'Abriendo…' : 'Abrir mesa'}
-          </Button>
-        )}
-      </div>
-    </div>
+      </CashierSidePanel>
+    </>
   );
 }

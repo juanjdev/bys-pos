@@ -1,7 +1,6 @@
 'use client';
 
 import * as React from 'react';
-import { CupSoda } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -23,7 +22,6 @@ import { KpiCard } from '@/components/pos/kpi-card';
 import { CardSection } from '@/components/pos/card-section';
 import { AnimatedNumber } from '@/components/pos/animated-number';
 import { getCategoryIcon } from '@/components/icons';
-import { BurgerIcon, EmpanadaIcon, HotDogIcon, ArepaIcon } from '@/components/icons/food-icons';
 import { CATEGORY_KEYS, CATEGORY_STYLES, neutralCategoryStyle, type CategoryKey } from '@/lib/categories';
 import { formatCop, formatCopSigned, formatDateCo, formatTimeCo } from '@/lib/format';
 
@@ -61,7 +59,11 @@ const COLOR_TOKENS: Array<{ name: string; varName: string }> = [
   { name: 'wine-700', varName: '--color-wine-700' },
   { name: 'wine-50', varName: '--color-wine-50' },
   { name: 'ochre-600', varName: '--color-ochre-600' },
+  { name: 'ochre-50', varName: '--color-ochre-50' },
+  { name: 'ochre-ink', varName: '--color-ochre-ink' },
   { name: 'info-500', varName: '--color-info-500' },
+  { name: 'info-50', varName: '--color-info-50' },
+  { name: 'info-ink', varName: '--color-info-ink' },
   { name: 'success-500', varName: '--color-success-500' },
   { name: 'success-50', varName: '--color-success-50' },
   { name: 'ink', varName: '--color-ink' },
@@ -70,6 +72,7 @@ const COLOR_TOKENS: Array<{ name: string; varName: string }> = [
   { name: 'surface-2', varName: '--color-surface-2' },
   { name: 'line', varName: '--color-line' },
   { name: 'line-soft', varName: '--color-line-soft' },
+  { name: 'muted', varName: '--muted-text' },
   { name: 'on-dark-muted', varName: '--color-on-dark-muted' },
 ];
 
@@ -172,14 +175,9 @@ export function DevUiShowcase() {
         description="Custom (burger, hot dog, empanada, arepa) + lucide-react (bebidas, genérico), stroke 1.75. Color del icono sobre el tinte, no el color de marca de la categoría (ver 'Categorías y contraste')."
       >
         <div className="flex flex-wrap gap-8">
-          {([
-            ['hamburguesas', BurgerIcon],
-            ['perros', HotDogIcon],
-            ['empanadas', EmpanadaIcon],
-            ['arepas', ArepaIcon],
-            ['bebidas', CupSoda],
-          ] as const).map(([key, Icon]) => {
+          {CATEGORY_KEYS.map((key) => {
             const style = CATEGORY_STYLES[key];
+            const Icon = getCategoryIcon(key);
             return (
               <div key={key} className="flex flex-col items-center gap-2">
                 <span className="flex h-14 w-14 items-center justify-center rounded-lg" style={{ backgroundColor: style.tint }}>

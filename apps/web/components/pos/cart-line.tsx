@@ -1,13 +1,21 @@
 'use client';
 
 import { formatCop } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import { AnimatedNumber } from './animated-number';
 import { QtyStepper } from './qty-stepper';
 
 interface CartLineProps {
   name: string;
-  /** Already-joined modifier text, e.g. "Con papas · Sin cebolla". */
-  modifiers?: string;
+  /**
+   * Already-resolved modifier text: the chosen options joined ("Con papas ·
+   * Sin cebolla"), "Sin cambios" when the product has options but none were
+   * chosen, or undefined when the product has no modifier options at all --
+   * in that last case this renders no note line (see
+   * features/orders/cart-line-note.ts, which the caller uses to tell the
+   * three apart).
+   */
+  modifiers?: string | undefined;
   quantity: number;
   lineTotalCop: number;
   onDecrease: () => void;
@@ -30,8 +38,8 @@ export function CartLine({ name, modifiers, quantity, lineTotalCop, onDecrease, 
           <AnimatedNumber>{formatCop(lineTotalCop)}</AnimatedNumber>
         </span>
       </div>
-      <div className="flex items-center justify-between gap-3">
-        <span className="min-w-0 break-words text-sm text-muted-foreground">{modifiers ?? 'Sin cambios'}</span>
+      <div className={cn('flex items-center gap-3', modifiers != null ? 'justify-between' : 'justify-end')}>
+        {modifiers != null ? <span className="min-w-0 break-words text-sm text-muted-foreground">{modifiers}</span> : null}
         <QtyStepper quantity={quantity} onDecrease={onDecrease} onIncrease={onIncrease} min={min} max={max} />
       </div>
     </li>

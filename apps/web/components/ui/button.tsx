@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils';
 // the one primary action per view area, so "danger" and "default" never
 // appear together in the same view.
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-base font-semibold ' +
+  'inline-flex items-center justify-center gap-2 rounded-lg text-center text-base font-semibold ' +
     'transition-[background-color,border-color,color,transform] duration-150 ease-out ' +
     'disabled:pointer-events-none disabled:opacity-50 active:scale-[0.97] ' +
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
@@ -28,11 +28,16 @@ const buttonVariants = cva(
         'danger-text': 'text-destructive hover:bg-wine-50',
         danger: 'bg-destructive text-white hover:bg-wine-700/90',
       },
+      // Heights are a minimum, not a fixed height: a button with a long or
+      // changing label ("Cobrar $ 1.250.000", "Esperando conexión…") wraps
+      // instead of overflowing or truncating (DESIGN.md "No truncated text"),
+      // and the vertical padding keeps the common single-line case at the
+      // documented 44/52/58 px.
       size: {
-        default: 'h-11 px-5 text-base', // 44px
-        lg: 'h-[52px] px-6 text-lg', // 52px
-        xl: 'h-[58px] px-7 text-xl', // 58px
-        icon: 'h-11 w-11 text-lg', // 44px square
+        default: 'min-h-11 px-5 py-2 text-base', // 44px
+        lg: 'min-h-[52px] px-6 py-2.5 text-lg', // 52px
+        xl: 'min-h-[58px] px-7 py-3 text-xl', // 58px
+        icon: 'h-11 w-11 shrink-0 whitespace-nowrap text-lg', // 44px square, never wraps (icon-only)
       },
     },
     defaultVariants: {

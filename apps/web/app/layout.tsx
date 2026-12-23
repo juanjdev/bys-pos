@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { Plus_Jakarta_Sans } from 'next/font/google';
+import { InputModalityGuard } from '@/components/input-modality-guard';
 import './globals.css';
 
 // Self-hosted at build time by next/font (no runtime request to Google Fonts).
@@ -18,7 +19,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="es-CO" className={plusJakartaSans.variable}>
-      <body>{children}</body>
+      <body>
+        <InputModalityGuard />
+        {children}
+      </body>
     </html>
   );
 }

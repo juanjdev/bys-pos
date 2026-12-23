@@ -5,36 +5,45 @@ import { createClient } from '@/lib/supabase/client';
 import { SupabaseDataSource } from '@/data/supabase/pos-data-source';
 import type { MenuCategory } from '@/data/pos-data-source';
 import { PosError } from '@/data/pos-errors';
-import { Button } from '@/components/ui/button';
 import { OfflineBanner } from '@/features/printing/offline-banner';
-import { AgentStatus } from '@/features/printing/agent-status';
+import { usePrinterOffline } from '@/features/printing/use-printer-status';
 import { PrintStatus } from '@/features/printing/print-status';
 import { OpenCashSessionForm } from '@/features/cash/open-cash-session-form';
+import { CashierShell, type CashierRailView, type HeaderStatusChip } from '@/features/cashier-shell/cashier-shell';
+import { ArqueoPlaceholder } from '@/features/cashier-shell/arqueo-placeholder';
 import { OrderBuilder } from './order-builder';
 import { TabsList } from './tabs-list';
 import { Queue } from '@/features/kitchen/queue';
 import type { CashierSession } from '@/features/auth/cashier-session';
+import { Button } from '@/components/ui/button';
 
 interface CashierWorkspaceProps {
   session: CashierSession;
   onChangeCashier: () => void;
 }
 
-type View = 'order' | 'tabs' | 'queue';
+const VIEW_TITLE: Record<CashierRailView, string> = {
+  caja: 'Nuevo pedido',
+  mesas: 'Cuentas abiertas',
+  cocina: 'Cocina',
+  arqueo: 'Arqueo',
+};
 
 export function CashierWorkspace({ session, onChangeCashier }: CashierWorkspaceProps) {
   const dataSource = useMemo(() => new SupabaseDataSource(createClient()), []);
   const [cashSessionOpen, setCashSessionOpen] = useState<boolean | null>(null);
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [menuError, setMenuError] = useState<string | null>(null);
-  const [view, setView] = useState<View>('order');
+  const [view, setView] = useState<CashierRailView>('caja');
   const [lastOrderId, setLastOrderId] = useState<string | null>(null);
+  const [openTabCount, setOpenTabCount] = useState(0);
   // Combines the browser's own online/offline events (fast, synchronous) with the realtime
   // channel's connection state (catches a dead connection the browser still calls "online").
   const [browserOnline, setBrowserOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [realtimeConnected, setRealtimeConnected] = useState(true);
   const online = browserOnline && realtimeConnected;
   const [refreshToken, setRefreshToken] = useState(0);
+  const printersOffline = usePrinterOffline(dataSource, refreshToken);
 
   const loadMenu = useCallback(async () => {
     try {
@@ -52,6 +61,20 @@ export function CashierWorkspace({ session, onChangeCashier }: CashierWorkspaceP
   useEffect(() => {
     void loadMenu();
   }, [loadMenu]);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Offline or a failed request keeps the last known count instead of rejecting unhandled.
+    dataSource
+      .listOpenTabs()
+      .then((tabs) => {
+        if (!cancelled) setOpenTabCount(tabs.length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [dataSource, refreshToken]);
 
   useEffect(() => {
     const unsubscribe = dataSource.subscribeToChanges(
@@ -88,40 +111,33 @@ export function CashierWorkspace({ session, onChangeCashier }: CashierWorkspaceP
     );
   }
 
-  return (
-    <div className="flex min-h-screen flex-col">
-      <OfflineBanner online={online} />
-      <header className="flex items-center justify-between gap-4 border-b border-border p-4">
-        <div className="flex items-center gap-4">
-          <h1 className="text-lg font-semibold">Bienvenido, {session.name}</h1>
-          <AgentStatus dataSource={dataSource} refreshToken={refreshToken} />
-        </div>
-        <nav className="flex gap-2">
-          <Button type="button" variant={view === 'order' ? 'default' : 'outline'} onClick={() => setView('order')}>
-            Nuevo pedido
-          </Button>
-          <Button type="button" variant={view === 'tabs' ? 'default' : 'outline'} onClick={() => setView('tabs')}>
-            Cuentas abiertas
-          </Button>
-          <Button type="button" variant={view === 'queue' ? 'default' : 'outline'} onClick={() => setView('queue')}>
-            Cocina
-          </Button>
-          <Button type="button" variant="ghost" onClick={onChangeCashier}>
-            Cambiar cajero
-          </Button>
-        </nav>
-      </header>
+  const statusChips: HeaderStatusChip[] = [
+    { key: 'caja', label: 'Caja abierta', status: 'ok' },
+    { key: 'impresoras', label: printersOffline ? 'Impresoras sin conexión' : 'Impresoras', status: printersOffline ? 'danger' : 'ok' },
+    { key: 'conexion', label: online ? 'En línea' : 'Sin conexión', status: online ? 'ok' : 'danger' },
+  ];
 
+  return (
+    <CashierShell
+      view={view}
+      onNavigate={setView}
+      openTabCount={openTabCount}
+      cashierName={session.name}
+      onSignOut={onChangeCashier}
+      title={VIEW_TITLE[view]}
+      statusChips={statusChips}
+      banner={<OfflineBanner online={online} />}
+    >
       {menuError ? (
-        <p role="alert" className="text-destructive p-4 text-sm">
+        <p role="alert" className="px-8 pt-4 text-sm text-destructive">
           {menuError}
         </p>
       ) : null}
 
       {lastOrderId ? (
-        <div className="flex flex-col gap-3 border-b border-border p-4">
+        <div className="flex flex-col gap-3 border-b border-line px-8 py-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Pedido enviado</h2>
+            <h2 className="text-lg font-bold text-foreground">Pedido enviado</h2>
             <Button type="button" variant="ghost" onClick={() => setLastOrderId(null)}>
               Cerrar
             </Button>
@@ -135,28 +151,27 @@ export function CashierWorkspace({ session, onChangeCashier }: CashierWorkspaceP
         </div>
       ) : null}
 
-      <main className="flex-1">
-        {view === 'order' ? (
-          <OrderBuilder
-            dataSource={dataSource}
-            cashierSessionId={session.cashierSessionId}
-            categories={categories}
-            online={online}
-            onTakeawaySubmitted={(orderId) => setLastOrderId(orderId)}
-            onTabOpened={() => setView('tabs')}
-          />
-        ) : null}
-        {view === 'tabs' ? (
-          <TabsList
-            dataSource={dataSource}
-            cashierSessionId={session.cashierSessionId}
-            categories={categories}
-            refreshToken={refreshToken}
-            online={online}
-          />
-        ) : null}
-        {view === 'queue' ? <Queue dataSource={dataSource} cashierSessionId={session.cashierSessionId} refreshToken={refreshToken} /> : null}
-      </main>
-    </div>
+      {view === 'caja' ? (
+        <OrderBuilder
+          dataSource={dataSource}
+          cashierSessionId={session.cashierSessionId}
+          categories={categories}
+          online={online}
+          onTakeawaySubmitted={(orderId) => setLastOrderId(orderId)}
+          onTabOpened={() => setView('mesas')}
+        />
+      ) : null}
+      {view === 'mesas' ? (
+        <TabsList
+          dataSource={dataSource}
+          cashierSessionId={session.cashierSessionId}
+          categories={categories}
+          refreshToken={refreshToken}
+          online={online}
+        />
+      ) : null}
+      {view === 'cocina' ? <Queue dataSource={dataSource} cashierSessionId={session.cashierSessionId} refreshToken={refreshToken} /> : null}
+      {view === 'arqueo' ? <ArqueoPlaceholder /> : null}
+    </CashierShell>
   );
 }

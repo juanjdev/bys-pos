@@ -217,7 +217,10 @@ export async function loginAsCashier(
     await page.getByRole('button', { name: digit, exact: true }).click();
   }
   if (options.waitForWorkspace === false) return;
-  await page.getByRole('heading', { name: `Bienvenido, ${location.cashierName}` }).waitFor();
+  // Since step 2, the cashier shell's header title ("Nuevo pedido") replaces the old
+  // "Bienvenido, {name}" heading; the cashier's name now lives in the header's subtitle line
+  // instead.
+  await page.getByRole('heading', { name: 'Nuevo pedido' }).waitFor();
 }
 
 export async function hasNoHorizontalScroll(page: { evaluate: <T>(fn: () => T) => Promise<T> }): Promise<boolean> {
@@ -226,4 +229,43 @@ export async function hasNoHorizontalScroll(page: { evaluate: <T>(fn: () => T) =
     clientWidth: document.documentElement.clientWidth,
   }));
   return overflow.scrollWidth <= overflow.clientWidth;
+}
+
+export interface TextOverflow {
+  tag: string;
+  className: string;
+  text: string;
+  scrollWidth: number;
+  clientWidth: number;
+}
+
+/**
+ * Finds every element whose own text is wider than its box (the DESIGN.md
+ * anti-slop rule "No truncated text"), ignoring elements that scroll on
+ * purpose (e.g. the data table's horizontal-scroll wrapper) and the one
+ * component the design doc explicitly allows to clip after two lines (the
+ * product tile name). Shared by e2e/dev-ui.spec.ts and e2e/cashier-overflow.spec.ts.
+ */
+export async function findTextOverflow(page: { evaluate: <T>(fn: () => T) => Promise<T> }): Promise<TextOverflow[]> {
+  return page.evaluate(() => {
+    const offenders: TextOverflow[] = [];
+    const all = document.querySelectorAll<HTMLElement>('body *');
+    for (const el of all) {
+      const hasDirectText = Array.from(el.childNodes).some(
+        (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim().length > 0,
+      );
+      if (!hasDirectText) continue;
+      if (el.classList.contains('line-clamp-2')) continue;
+      if (el.scrollWidth > el.clientWidth + 1) {
+        offenders.push({
+          tag: el.tagName,
+          className: el.className,
+          text: (el.textContent ?? '').trim().slice(0, 80),
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        });
+      }
+    }
+    return offenders;
+  });
 }

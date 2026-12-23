@@ -9,11 +9,11 @@ interface ProductTileProps {
   name: string;
   priceCop: number;
   /** Secondary label next to the price, e.g. "Papas opc." or "Empanada". */
-  note?: string;
+  note?: string | undefined;
   icon: React.ComponentType<FoodIconProps>;
   tint: string;
   iconColor: string;
-  quantity?: number;
+  quantity?: number | undefined;
   disabled?: boolean;
   disabledReason?: string;
   onClick?: () => void;
@@ -37,13 +37,13 @@ export function ProductTile({
   onClick,
 }: ProductTileProps) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex h-full flex-col gap-1">
       <button
         type="button"
         disabled={disabled}
         onClick={onClick}
         className={cn(
-          'relative flex flex-col items-start gap-3 rounded-xl border border-line bg-surface p-4 text-left',
+          'relative flex h-full w-full flex-col items-start gap-3 rounded-xl border border-line bg-surface p-4 text-left',
           'transition-[transform,border-color] duration-150 ease-out active:scale-[0.97] hover:border-brand-600/40',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
           'disabled:pointer-events-none disabled:opacity-50',
@@ -58,7 +58,10 @@ export function ProductTile({
           <Icon size={28} style={{ color: iconColor }} />
         </span>
         <span className="line-clamp-2 text-base font-bold leading-snug text-foreground">{name}</span>
-        <span className="flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+        {/* mt-auto pins the price row to the bottom regardless of whether the name above took
+            one or two lines, so every tile in a grid row ends at the same height (the grid's
+            default align-items: stretch already makes every tile fill its row). */}
+        <span className="mt-auto flex w-full flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
           <span className="text-base font-bold tabular-nums text-brand-600">{formatCop(priceCop)}</span>
           {note ? <span className="text-xs text-muted-foreground">{note}</span> : null}
         </span>

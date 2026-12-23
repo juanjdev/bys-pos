@@ -63,7 +63,7 @@ test('a tab with 2 rounds and 1 voided line prints 2 kitchen tickets plus 1 void
   await openCashSession(location);
   await loginAsCashier(page, location);
 
-  await page.getByRole('button', { name: 'Mesa', exact: true }).click();
+  await page.getByRole('radio', { name: 'Mesa', exact: true }).click();
   await page.getByRole('button', { name: 'Elegir mesa', exact: true }).click();
   await page.getByRole('button', { name: '7', exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar mesa', exact: true }).click();
@@ -131,7 +131,10 @@ test('a network drop keeps the draft; once back online, the submit is not duplic
   // never persisted, only the order being built was (features/orders/draft.ts). Pay again with
   // the same product still in the cart; submit_takeaway reuses the same draft.orderId, so even
   // if the earlier, never-sent attempt had somehow reached the server this would not duplicate it.
-  await expect(page.getByText(`1× ${menu.productName}`)).toBeVisible();
+  // Since step 2 the cart line shows the name and quantity separately (CartLine), not "1× name".
+  const cartLine = page.locator('li', { hasText: menu.productName });
+  await expect(cartLine).toBeVisible();
+  await expect(cartLine.getByText('1', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /^Cobrar/ }).click();
   await payExactCash(page, menu.productPrice);
   await expect(page.getByRole('heading', { name: 'Pedido enviado' })).toBeVisible();
@@ -147,7 +150,7 @@ test('the kitchen queue shows a round, and "Entregado" removes it', async ({ pag
   await openCashSession(location);
   await loginAsCashier(page, location);
 
-  await page.getByRole('button', { name: 'Mesa', exact: true }).click();
+  await page.getByRole('radio', { name: 'Mesa', exact: true }).click();
   await page.getByRole('button', { name: 'Elegir mesa', exact: true }).click();
   await page.getByRole('button', { name: '3', exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar mesa', exact: true }).click();

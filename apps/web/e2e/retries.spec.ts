@@ -9,7 +9,7 @@ async function addProduct(page: Page, productName: string) {
 }
 
 async function openTabAt(page: Page, table: string, productName: string) {
-  await page.getByRole('button', { name: 'Mesa', exact: true }).click();
+  await page.getByRole('radio', { name: 'Mesa', exact: true }).click();
   await page.getByRole('button', { name: 'Elegir mesa', exact: true }).click();
   await page.getByRole('button', { name: table, exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar mesa', exact: true }).click();
@@ -67,7 +67,7 @@ test('retrying "Abrir caja" after a lost response opens the workspace instead of
   await expect(page.getByRole('alert')).toBeVisible();
   await page.getByRole('button', { name: 'Abrir caja', exact: true }).click();
 
-  await expect(page.getByRole('heading', { name: `Bienvenido, ${location.cashierName}` })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Nuevo pedido' })).toBeVisible();
   const { data: sessions } = await serviceClient().from('cash_sessions').select('id').eq('location_id', location.locationId);
   expect(sessions).toHaveLength(1);
 });

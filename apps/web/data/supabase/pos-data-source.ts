@@ -56,7 +56,10 @@ export class SupabaseDataSource implements PosDataSource {
   async listMenu(): Promise<MenuCategory[]> {
     const [categories, products, modifiers, links] = await Promise.all([
       this.supabase.from('categories').select('id, name, sort_order').eq('active', true).order('sort_order').order('name'),
-      this.supabase.from('products').select('id, category_id, name, price').eq('active', true).order('name'),
+      // Menu order, not alphabetical (DESIGN.md / the design screens follow the order products
+      // were entered in, e.g. "Hamburguesa sencilla, mixta, doble carne, Mixta doble carne, de
+      // pollo"): created_at first, id as the tiebreaker for rows created in the same instant.
+      this.supabase.from('products').select('id, category_id, name, price, created_at').eq('active', true).order('created_at').order('id'),
       this.supabase.from('modifiers').select('id, name, price_delta').eq('active', true).order('name'),
       this.supabase.from('product_modifiers').select('product_id, modifier_id'),
     ]);

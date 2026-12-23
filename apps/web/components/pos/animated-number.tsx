@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { initialAnimatedNumberState, nextAnimatedNumberState } from './animated-number-state';
 
 interface AnimatedNumberProps {
   /** Pre-formatted text (e.g. from formatCop / formatCopSigned). */
@@ -13,22 +14,21 @@ interface AnimatedNumberProps {
  * Wraps a formatted number (money, quantity) and replays a brief pop
  * animation whenever the text changes, so totals and quantities visibly
  * update (DESIGN.md "Motion": "quantity changes animate the number, totals
- * count briefly"). Always tabular-nums. Disabled under prefers-reduced-motion
- * via the global media query in globals.css.
+ * count briefly"). The first render never animates -- only a later value
+ * change does (see animated-number-state.ts). Always tabular-nums. Disabled
+ * under prefers-reduced-motion via the global media query in globals.css.
  */
 export function AnimatedNumber({ children, className }: AnimatedNumberProps) {
-  const [animateKey, setAnimateKey] = React.useState(0);
-  const previous = React.useRef(children);
+  const [state, setState] = React.useState(() => initialAnimatedNumberState(children));
 
   React.useEffect(() => {
-    if (previous.current !== children) {
-      previous.current = children;
-      setAnimateKey((key) => key + 1);
-    }
+    setState((current) => nextAnimatedNumberState(current, children));
   }, [children]);
 
+  const animate = state.key > 0;
+
   return (
-    <span key={animateKey} className={cn('inline-block tabular-nums animate-number-pop', className)}>
+    <span key={state.key} className={cn('inline-block tabular-nums', animate && 'animate-number-pop', className)}>
       {children}
     </span>
   );

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@bys/core';
 import { SupabaseDataSource } from '../data/supabase/pos-data-source';
-import { call, createLocation, type Fixture } from './fixture';
+import { call, createLocation, service, type Fixture } from './fixture';
 
 let f: Fixture;
 
@@ -50,5 +50,27 @@ describe('SupabaseDataSource', () => {
     if (verified.status !== 'ok') throw new Error('expected a session id');
 
     await expect(dataSource.endCashierSession(verified.cashierSessionId)).resolves.toBeUndefined();
+  });
+
+  it('lists menu products in creation order, never alphabetically', async () => {
+    const categoryId = newId();
+    const { error: categoryError } = await service
+      .from('categories')
+      .insert({ id: categoryId, location_id: f.locationId, name: 'Hamburguesas', sort_order: 1 });
+    if (categoryError) throw new Error(categoryError.message);
+
+    // Named so alphabetical order ("de pollo" < "doble carne" < "sencilla") would scramble this,
+    // the bug this guards against (apps/web/data/supabase/pos-data-source.ts used to order
+    // products by name). Inserted sequentially so each gets a later created_at than the last.
+    const names = ['Hamburguesa doble carne', 'Hamburguesa de pollo', 'Hamburguesa sencilla'];
+    for (const name of names) {
+      const { error } = await service.from('products').insert({ id: newId(), location_id: f.locationId, category_id: categoryId, name, price: 15_000 });
+      if (error) throw new Error(error.message);
+    }
+
+    const dataSource = new SupabaseDataSource(f.station);
+    const categories = await dataSource.listMenu();
+    const category = categories.find((c) => c.id === categoryId);
+    expect(category?.products.map((p) => p.name)).toEqual(names);
   });
 });

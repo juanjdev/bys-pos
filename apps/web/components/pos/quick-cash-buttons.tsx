@@ -2,6 +2,7 @@
 
 import { formatCop } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { isQuickCashOptionSelected } from './quick-cash-selection';
 
 export interface QuickCashOption {
   /** null means "Exacto" (the exact total, no rounding). */
@@ -11,7 +12,11 @@ export interface QuickCashOption {
 
 interface QuickCashButtonsProps {
   options: QuickCashOption[];
-  selectedAmountCop: number | null;
+  /**
+   * The amount picked so far: a specific amount, null for "Exacto", or
+   * undefined when nothing has been picked yet (no option renders selected).
+   */
+  selectedAmountCop: number | null | undefined;
   onSelect: (amountCop: number | null) => void;
 }
 
@@ -19,12 +24,14 @@ interface QuickCashButtonsProps {
  * "Exacto / $40.000 / $50.000 / $100.000" row from
  * docs/design/screens/caja-cobrar.png. A single-select group: the selected
  * amount gets a 2 px brand-900 border, brand-50 fill and brand-900 text (DESIGN.md).
+ * Supports a "nothing selected" state (selectedAmountCop undefined) for the
+ * moment before the cashier has picked one.
  */
 export function QuickCashButtons({ options, selectedAmountCop, onSelect }: QuickCashButtonsProps) {
   return (
     <div className="grid grid-cols-4 gap-3" role="group" aria-label="Montos rápidos">
       {options.map((option) => {
-        const selected = option.amountCop === selectedAmountCop;
+        const selected = isQuickCashOptionSelected(option.amountCop, selectedAmountCop);
         return (
           <button
             key={option.label ?? option.amountCop}

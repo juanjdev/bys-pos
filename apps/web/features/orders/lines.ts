@@ -1,9 +1,25 @@
 import { newId, type LineInput, type MenuChangedDetail } from '@bys/core';
 import type { MenuProduct } from '@/data/pos-data-source';
 
-// Each "add to cart" tap creates its own line (quantity 1); the +/- stepper changes that one
-// line's quantity. Simpler and just as correct as trying to merge lines with matching modifiers.
+// Same product + same set of modifiers (order doesn't matter) is one line with a quantity, not
+// several one-quantity lines (DESIGN.md "merged cart lines"). Comparing modifierId sets, not
+// line ids, is what makes two separate taps on the same product+modifiers combine.
+function modifierSignature(modifierIds: readonly string[]): string {
+  return [...modifierIds].sort().join('|');
+}
+
+// Tapping a product that is already in the cart with the exact same modifiers bumps that line's
+// quantity instead of adding a new one-quantity line; a different modifier combination (or none
+// vs. some) always gets its own line.
 export function addProductToLines(lines: LineInput[], product: MenuProduct, modifierIds: string[]): LineInput[] {
+  const signature = modifierSignature(modifierIds);
+  const existingIndex = lines.findIndex(
+    (line) => line.productId === product.id && modifierSignature(line.modifiers.map((m) => m.modifierId)) === signature,
+  );
+  if (existingIndex !== -1) {
+    return lines.map((line, index) => (index === existingIndex ? { ...line, quantity: line.quantity + 1 } : line));
+  }
+
   const modifiers = modifierIds
     .map((id) => product.modifiers.find((m) => m.id === id))
     .filter((m): m is NonNullable<typeof m> => m != null)

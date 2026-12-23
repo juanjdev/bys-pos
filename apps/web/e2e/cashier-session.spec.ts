@@ -25,7 +25,7 @@ for (const viewport of viewports) {
   test.describe(`sesión de cajero (${viewport.width}x${viewport.height})`, () => {
     test.use({ viewport });
 
-    test('"Cambiar cajero" termina la sesión en el servidor y vuelve a la lista de cajeros', async ({ page }) => {
+    test('"Salir" (antes "Cambiar cajero") termina la sesión en el servidor y vuelve a la lista de cajeros', async ({ page }) => {
       // Fresh location and cashier for this test, so it never shares lockout or session state
       // with the others.
       const location = await seedLocation();
@@ -39,7 +39,8 @@ for (const viewport of viewports) {
       for (const digit of location.cashierPin) {
         await page.getByRole('button', { name: digit, exact: true }).click();
       }
-      await expect(page.getByRole('heading', { name: `Bienvenido, ${location.cashierName}` })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Nuevo pedido' })).toBeVisible();
+      await expect(page.getByText(location.cashierName, { exact: false })).toBeVisible();
 
       const { data: openSession, error: openError } = await service
         .from('cashier_sessions')
@@ -54,7 +55,9 @@ for (const viewport of viewports) {
       const storedBefore = await page.evaluate(() => sessionStorage.getItem('bys-cashier-session'));
       expect(storedBefore).not.toBeNull();
 
-      await page.getByRole('button', { name: 'Cambiar cajero' }).click();
+      // The rail's "Salir" nav item is the step 2 cashier shell's equivalent of the old
+      // "Cambiar cajero" button: it ends the cashier session the same way.
+      await page.getByRole('button', { name: 'Salir' }).click();
 
       await expect(page.getByRole('heading', { name: '¿Quién eres?' })).toBeVisible();
       expect(await hasNoHorizontalScroll(page)).toBe(true);

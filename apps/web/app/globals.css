@@ -107,6 +107,13 @@
 
   --font-sans: var(--font-plus-jakarta-sans), ui-sans-serif, system-ui, sans-serif;
 
+  /* Cashier frame breakpoint (DESIGN.md "Spacing, radius, size"): the kiosk
+     screen is either 1024x768 or 1366x768, never in between and never wider.
+     1024 itself must stay on the narrower layout, so this sits strictly
+     between the two widths instead of reusing Tailwind's "lg" (1024px, which
+     would also match the 1024 screen it's supposed to be distinct from). */
+  --breakpoint-kiosk: 1280px;
+
   /* Shadows: anti-slop rule says no shadows on cards, only on modals and the
      selected segment of a segmented control. */
   --shadow-selected: 0 1px 2px rgba(23, 32, 30, 0.08);
@@ -178,6 +185,17 @@ body {
 button,
 [role='button'] {
   touch-action: manipulation;
+}
+
+/* Focus rings are keyboard-only (every component here uses :focus-visible,
+   never plain :focus), but a browser's own focus-visible heuristic can still
+   mark a tap as "visible" in edge cases (components/input-modality-guard.tsx
+   tracks the real last-used input and sets this attribute). Belt and braces:
+   while the last interaction was a pointer, force every ring off regardless
+   of what the browser decided. */
+html[data-input-modality='pointer'] :focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 /* Respect the user's motion preference everywhere: every transition and

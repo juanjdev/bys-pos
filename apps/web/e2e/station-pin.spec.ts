@@ -44,7 +44,7 @@ for (const viewport of viewports) {
       for (const digit of location.cashierPin) {
         await page.getByRole('button', { name: digit, exact: true }).click();
       }
-      await expect(page.getByRole('heading', { name: `Bienvenido, ${location.cashierName}` })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Nuevo pedido' })).toBeVisible();
       expect(await hasNoHorizontalScroll(page)).toBe(true);
     });
   });
